@@ -11,6 +11,8 @@ var yaw := 0.0
 var pitch := 0.0
 var move_input := Vector2.ZERO ## 来自摇杆：x=右，y=后（屏幕下推为正）
 var move_strength := 0.0
+var locked := false ## 拾取动画等期间锁定移动输入
+var speed_scale := 1.0 ## 外部效果倍率（Boss 笑声减速等）
 
 var _head: Node3D
 var camera: Camera3D
@@ -56,11 +58,13 @@ func _physics_process(delta: float) -> void:
 		velocity.y -= GRAVITY * delta
 	elif velocity.y < 0.0:
 		velocity.y = -0.5
-	var speed := WALK_SPEED
+	var speed := WALK_SPEED * speed_scale
 	if move_strength > 0.82:
-		speed = lerpf(WALK_SPEED, RUN_SPEED, (move_strength - 0.82) / 0.18)
+		speed = lerpf(WALK_SPEED, RUN_SPEED, (move_strength - 0.82) / 0.18) * speed_scale
 	var wish := Vector3.ZERO
-	if move_strength > 0.04:
+	if locked:
+		move_strength = 0.0
+	elif move_strength > 0.04:
 		var basis_yaw := Basis(Vector3.UP, yaw)
 		wish = (basis_yaw * Vector3(move_input.x, 0.0, move_input.y)).normalized()
 	velocity.x = wish.x * speed * minf(move_strength, 1.0)
