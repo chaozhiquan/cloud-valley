@@ -1,0 +1,52 @@
+name: Build Godot iOS IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Godot 4.3 and export templates
+        run: |
+          curl -sL -o /tmp/godot.zip https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_macos.universal.zip
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          curl -sL -o /tmp/templates.tpz https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz
+          mkdir -p "$HOME/Library/Application Support/Godot/export_templates/4.3.stable"
+          unzip -q /tmp/templates.tpz -d /tmp/tpz
+          cp -R /tmp/tpz/templates/* "$HOME/Library/Application Support/Godot/export_templates/4.3.stable/"
+          ls "$HOME/Library/Application Support/Godot/export_templates/4.3.stable/" | head
+
+      - name: Import project
+        run: /tmp/godot/Godot.app/Contents/MacOS/Godot --headless --path . --import
+
+      - name: Export iOS Xcode project
+        run: |
+          mkdir -p build
+          /tmp/godot/Godot.app/Contents/MacOS/Godot --headless --path . --export-release "iOS" "$GITHUB_WORKSPACE/build/ios"
+          ls -la build
+
+      - name: Build unsigned app with Xcode
+        run: |
+          PROJ=$(find build -maxdepth 1 -name '*.xcodeproj' | head -1)
+          SCHEME=$(basename $(find "$PROJ" -name '*.xcscheme' | head -1) .xcscheme)
+          echo "Project: $PROJ Scheme: $SCHEME"
+          xcodebuild -project "$PROJ" -scheme "$SCHEME" -configuration Release -sdk iphoneos -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Package unsigned IPA
+        run: |
+          APP=$(find build/dd/Build/Products -name '*.app' | head -1)
+          echo "App: $APP"
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qr CloudValley.ipa Payload
+          ls -la CloudValley.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CloudValley-ipa
+          path: CloudValley.ipa
