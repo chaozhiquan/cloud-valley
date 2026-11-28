@@ -38,8 +38,8 @@ var _hp := MAX_HP
 var _time := 0.0
 var _rng := RandomNumberGenerator.new()
 
-var _stand_y := -1.62 ## 站立时 root 的 y（5.5m 体型：水线落在大腿/胯部，local 髋高 0.95×1.7≈1.62）
-var _base_y := -1.62 ## 待机起伏的基准高度（陆地特写时由 debug_place_on_land 改写）
+var _stand_y := -4.86 ## 站立时 root 的 y（16.4m 巨型体型：水线落在大腿/胯部，local 髋高 0.95×5.1≈4.85）
+var _base_y := -4.86 ## 待机起伏的基准高度（陆地特写时由 debug_place_on_land 改写）
 var _on_land := false ## 陆地展示模式（特写）：不刷水面涟漪
 var _home := Vector3.ZERO ## 湖心坐标（x,z）
 var _yaw := 0.0
@@ -92,7 +92,7 @@ func setup(hf: HeightField, player: Player) -> void:
 	_player = player
 	_rng.seed = 20261128
 	_home = Vector3(HeightField.LAKE_CENTER.x, 0, HeightField.LAKE_CENTER.y)
-	position = Vector3(_home.x, -5.9, _home.z)
+	position = Vector3(_home.x, -17.7, _home.z)
 	_face_toward_spawn()
 	_build_model()
 	_build_fx()
@@ -509,15 +509,15 @@ func _build_model() -> void:
 	_rock_hand.visible = false
 	_hand_r.add_child(_rock_hand)
 	_rock_hand.position = Vector3(0, -0.10, 0.06)
-	# ---- 碰撞体（供枪射线命中，按 5.5m 体型）
+	# ---- 碰撞体（供枪射线命中，按 16.4m 巨型体型）
 	body = StaticBody3D.new()
 	body.name = "BossBody"
 	var cs := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
-	cap.radius = 1.62
-	cap.height = 5.27
+	cap.radius = 4.86
+	cap.height = 15.81
 	cs.shape = cap
-	cs.position = Vector3(0, 2.98, 0)
+	cs.position = Vector3(0, 8.94, 0)
 	body.add_child(cs)
 	add_child(body)
 	body.collision_layer = 0 # 出场前不参与射线命中
@@ -544,7 +544,9 @@ func _build_fx() -> void:
 	_splash = _make_splash(160, 1.0)
 	add_child(_splash)
 	_splash.position = Vector3(0, 0.4, 0)
+	_splash.scale = Vector3.ONE * 2.6 # 巨型体型：水花体量同步放大
 	_splash_small = _make_splash(60, 0.55)
+	_splash_small.scale = Vector3.ONE * 2.2
 	add_child(_splash_small)
 	_splash_small.position = Vector3(0, 0.3, 0)
 	_impact_fx = _make_splash(46, 0.5)
@@ -663,10 +665,10 @@ func trigger_rise() -> void:
 	visible = true
 	body.collision_layer = 2
 	_snd_splash.play()
-	_splash.position.y = 6.05 # 水花在水面处（此时 Boss 还在水下）
+	_splash.position.y = 17.9 # 水花在水面处（此时 Boss 还在水下）
 	_splash.restart()
-	_spawn_ring(Color(0.95, 0.98, 1.0, 0.55), 7.0, 1.6, 5.92)
-	shake.emit(0.35)
+	_spawn_ring(Color(0.95, 0.98, 1.0, 0.55), 18.0, 1.6, 17.7)
+	shake.emit(0.6)
 	appeared.emit()
 
 func take_hit(_point: Vector3) -> void:
@@ -681,7 +683,7 @@ func take_hit(_point: Vector3) -> void:
 		_state_t = 0.0
 		_set_mouth_open(0.55)
 		_snd_splash.play()
-		_splash.position.y = 1.15
+		_splash.position.y = 4.7
 		_splash.restart()
 
 func reset_hp() -> void:
@@ -704,7 +706,7 @@ func _process(delta: float) -> void:
 	match _state:
 		State.RISING:
 			var k := clampf(_state_t / RISE_TIME, 0.0, 1.0)
-			position.y = lerpf(-5.9, _stand_y, 1.0 - pow(1.0 - k, 3.0))
+			position.y = lerpf(-17.7, _stand_y, 1.0 - pow(1.0 - k, 3.0))
 			_splash.position.y = -position.y + 0.2
 			_splash_small.position.y = -position.y + 0.15
 			_set_mouth_open(0.25 * sin(k * PI))
@@ -786,11 +788,11 @@ func _process(delta: float) -> void:
 		State.DYING:
 			_lean.rotation.z = sin(_state_t * 5.0) * 0.10 * minf(_state_t, 1.0)
 			_lean.rotation.x = -0.12 * minf(_state_t, 1.0)
-			position.y = _stand_y - maxf(0.0, _state_t - 0.5) * 1.9
+			position.y = _stand_y - maxf(0.0, _state_t - 0.5) * 5.7
 			_ring_timer -= delta
 			if _ring_timer <= 0.0 and _state_t < 2.8:
 				_ring_timer = 0.4
-				_spawn_ring(Color(0.95, 0.98, 1.0, 0.5), 6.5, 1.4, -position.y)
+				_spawn_ring(Color(0.95, 0.98, 1.0, 0.5), 16.0, 1.4, -position.y)
 			if _state_t >= 3.4:
 				_state = State.GONE
 				visible = false
@@ -802,7 +804,7 @@ func _process(delta: float) -> void:
 		_ring_timer -= delta
 		if _ring_timer <= 0.0:
 			_ring_timer = 1.6
-			_spawn_ring(Color(0.95, 0.98, 1.0, 0.30), 4.2, 1.8, 1.64)
+			_spawn_ring(Color(0.95, 0.98, 1.0, 0.30), 12.0, 1.8, 4.88)
 
 func _idle_anim(delta: float) -> void:
 	# 水面起伏 + 呼吸 + 眨眼
@@ -838,7 +840,7 @@ func _laugh_anim() -> void:
 	_body_mi.scale = Vector3(1.0 + (jig - 1.0) * 0.45, 1.0, 1.0 + (jig - 1.0) * 0.45) # 大笑肚颤：躯干横向微颤
 	_arms_belly()
 	if int(t / 0.48) != int((t - 0.016) / 0.48):
-		_spawn_ring(Color(1.0, 0.85, 0.4, 0.5), 16.0, 1.5, 1.9)
+		_spawn_ring(Color(1.0, 0.85, 0.4, 0.5), 16.0, 1.5, 7.9)
 
 func _update_squash(delta: float) -> void:
 	# 弹簧压扁：受击时 _squash_v 给负冲量。子步进积分——低帧率下单步欧拉会发散、把身体钉在压扁钳位上
@@ -848,7 +850,7 @@ func _update_squash(delta: float) -> void:
 		_squash_v += (-_squash_x * 90.0 - _squash_v * 9.0) * h
 		_squash_x = clampf(_squash_x + _squash_v * h, -0.22, 0.22)
 	var sy := 1.0 + _squash_x
-	_squash.scale = Vector3(1.0 - _squash_x * 0.7, sy, 1.0 - _squash_x * 0.7) * 1.7 # 整体放大：总高 3.22→约 5.5m
+	_squash.scale = Vector3(1.0 - _squash_x * 0.7, sy, 1.0 - _squash_x * 0.7) * 5.1 # 整体放大：总高 3.22→约 16.4m（巨型）
 
 func _face_player(delta: float, speed: float) -> void:
 	if _player == null:
@@ -870,7 +872,7 @@ func _ease_out(x: float) -> float:
 func _launch_rock() -> void:
 	_rock_hand.visible = false
 	if _rock == null:
-		_rock = _make_rock(0.41) # 投掷石头直径约 0.82m（与手里那块的世界尺寸一致）
+		_rock = _make_rock(1.22) # 投掷石头直径约 2.4m（与手里那块的世界尺寸一致：0.24×5.1）
 		add_child(_rock)
 	_rock.visible = true
 	var start := _hand_r.global_position
@@ -897,7 +899,7 @@ func _update_projectile(delta: float) -> void:
 		_impact_fx.restart()
 		if _player:
 			var d := Vector2(_player.global_position.x - p.x, _player.global_position.z - p.z).length()
-			if d <= 1.8 and absf(_player.global_position.y - p.y) < 2.4:
+			if d <= 3.4 and absf(_player.global_position.y - p.y) < 3.4:
 				damage_player.emit(ROCK_DAMAGE)
 				shake.emit(0.5)
 
@@ -919,7 +921,7 @@ func debug_start_rise() -> void:
 	visible = true
 	_debug_frozen = true
 	_state_t = 1.15
-	position.y = lerpf(-5.9, _stand_y, 1.0 - pow(1.0 - 1.15 / RISE_TIME, 3.0))
+	position.y = lerpf(-17.7, _stand_y, 1.0 - pow(1.0 - 1.15 / RISE_TIME, 3.0))
 	_splash.restart()
 	_spawn_ring(Color(0.95, 0.98, 1.0, 0.55), 5.0, 1.6, -position.y)
 
@@ -929,7 +931,7 @@ func debug_force_laugh() -> void:
 	_state_t = 1.3
 	_debug_frozen = true
 	_laugh_anim()
-	_spawn_ring(Color(1.0, 0.85, 0.4, 0.5), 9.0, 1.5, 1.9)
+	_spawn_ring(Color(1.0, 0.85, 0.4, 0.5), 16.0, 1.5, 7.9)
 	_rings[_rings.size() - 1]["t"] = 0.55
 
 func debug_force_throw() -> void:

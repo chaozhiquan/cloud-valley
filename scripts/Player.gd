@@ -9,6 +9,8 @@ const GRAVITY := 22.0
 
 var yaw := 0.0
 var pitch := 0.0
+var _yaw_t := 0.0 ## 视角目标（输入写这里，实际角度每帧平滑追赶，去顿挫）
+var _pitch_t := 0.0
 var move_input := Vector2.ZERO ## 来自摇杆：x=右，y=后（屏幕下推为正）
 var move_strength := 0.0
 var locked := false ## 拾取动画等期间锁定移动输入
@@ -42,6 +44,8 @@ func setup(spawn: Vector3, look_target: Vector3) -> void:
 	dir.y = 0.0
 	yaw = atan2(-dir.x, -dir.z)
 	pitch = -0.06
+	_yaw_t = yaw
+	_pitch_t = pitch
 	_apply_look()
 
 func _apply_look() -> void:
@@ -49,11 +53,15 @@ func _apply_look() -> void:
 	_head.rotation.x = pitch
 
 func add_look(delta: Vector2) -> void:
-	yaw -= delta.x * 0.0042
-	pitch = clampf(pitch - delta.y * 0.0042, deg_to_rad(-62.0), deg_to_rad(55.0))
-	_apply_look()
+	_yaw_t -= delta.x * 0.0038
+	_pitch_t = clampf(_pitch_t - delta.y * 0.0038, deg_to_rad(-62.0), deg_to_rad(55.0))
 
 func _physics_process(delta: float) -> void:
+	# 视角平滑：实际角度指数追赶目标角度（跟手但不抖、不顿挫）
+	var lk := 1.0 - exp(-24.0 * delta)
+	yaw = lerp_angle(yaw, _yaw_t, lk)
+	pitch = lerpf(pitch, _pitch_t, lk)
+	_apply_look()
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	elif velocity.y < 0.0:
@@ -67,6 +75,8 @@ func _physics_process(delta: float) -> void:
 	elif move_strength > 0.04:
 		var basis_yaw := Basis(Vector3.UP, yaw)
 		wish = (basis_yaw * Vector3(move_input.x, 0.0, move_input.y)).normalized()
-	velocity.x = wish.x * speed * minf(move_strength, 1.0)
-	velocity.z = wish.z * speed * minf(move_strength, 1.0)
+	# 移动平滑：水平速度指数逼近目标（起步/停步/变向不再一帧跳变）
+	var ak := 1.0 - exp(-11.0 * delta)
+	velocity.x = lerpf(velocity.x, wish.x * speed * minf(move_strength, 1.0), ak)
+	velocity.z = lerpf(velocity.z, wish.z * speed * minf(move_strength, 1.0), ak)
 	move_and_slide()

@@ -1,6 +1,10 @@
 class_name Gun
 extends Node3D
-## 枪械系统：Kenney Blaster Kit（CC0）blaster-d 步枪。
+## 枪械系统：Polyfork 木托栓动狙击枪（CC BY 4.0 署名见 assets/models/LICENSES）。
+## 模型约定（实测）：全长沿 X 轴——枪口在 +X 端、枪托在 -X 端，原点在枪身底部；
+## 视图基变换绕 Y 转 +90° 把 +X 对到视图 -Z（枪栓柄同时落到右侧，符合右手枪栓）。
+## v2 用 blaster-d 时误判枪口方向还多加了 PI 翻转，结果枪口对着玩家，已纠正。
+## 无独立弹夹节点：换弹动画改驱动枪栓（bolt 节点后拉/复位）代替弹夹脱落。
 ## 流程：每局从 5 个风景点位随机放一把（悬浮缓转+光柱标记）→ 走近出「拾取」→
 ## 拾取动画（枪飞向右手掌心锚点，双手切持枪姿势）→ 开火/换弹/检视。
 ## 持枪时枪体挂在 Hands 的 HandAnchor_R 下的 mount 上；枪的朝向由本类每帧
@@ -14,7 +18,7 @@ var _boss_body: CollisionObject3D
 func set_boss_body(b: CollisionObject3D) -> void:
 	_boss_body = b
 
-const GUN_PATH := "res://assets/models/kenney-blaster/blaster-d.glb"
+const GUN_PATH := "res://assets/models/polyfork/bolt-action-rifle.glb"
 const MAG := 12
 const PICKUP_DIST := 2.2
 const PICKUP_TIME := 0.8
@@ -32,8 +36,10 @@ var _hud: HUD
 var _state: int = State.GROUND
 var _gun_root: Node3D ## 地面态：枪+光柱+光源的载体（主世界）
 var _gun_inst: Node3D ## 枪模型实例（拾取后改挂 mount）
-var _mag_node: Node3D ## 独立弹夹节点（换弹动画动它）
+var _mag_node: Node3D ## 独立弹夹节点（换弹动画动它；本枪无此节点，改动枪栓）
 var _mag_home := Transform3D.IDENTITY
+var _bolt_node: Node3D ## 枪栓节点（换弹时后拉）
+var _bolt_home := Transform3D.IDENTITY
 var _muzzle: Marker3D
 var _flash: MeshInstance3D
 var _flash_light: OmniLight3D
@@ -142,18 +148,9 @@ func _pick_spot(rng: RandomNumberGenerator) -> Vector3:
 		return _gun_spot_candidates()[0]
 	return valid[rng.randi() % valid.size()]
 
-## 原调色板偏亮紫（玩具感）：整枪覆盖深枪灰金属材质，弹夹略浅一档，只保留模型轮廓
-func _apply_gun_tint(root: Node) -> void:
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.13, 0.14, 0.16)
-	mat.roughness = 0.42
-	mat.metallic = 0.55
-	var mag_mat := StandardMaterial3D.new()
-	mag_mat.albedo_color = Color(0.20, 0.19, 0.17)
-	mag_mat.roughness = 0.5
-	mag_mat.metallic = 0.4
-	for n in _collect_mesh_instances(root):
-		n.material_override = mag_mat if n.name == "magazine" else mat
+## 枪身配色：Polyfork 模型自带命名材质与顶点色（木托原木色 + 枪管黑），原样保留不覆盖。
+func _apply_gun_tint(_root: Node) -> void:
+	pass
 
 func _collect_mesh_instances(root: Node) -> Array:
 	var out: Array = []
@@ -171,7 +168,7 @@ func _build_ground_gun(rng: RandomNumberGenerator) -> void:
 	add_child(_gun_root)
 	var ps := load(GUN_PATH) as PackedScene
 	_gun_inst = ps.instantiate()
-	_gun_inst.name = "BlasterD"
+	_gun_inst.name = "BoltRifle"
 	_gun_inst.position = Vector3(0, 0.62, 0)
 	_gun_inst.rotation.y = 0.7
 	_gun_root.add_child(_gun_inst)
@@ -179,6 +176,9 @@ func _build_ground_gun(rng: RandomNumberGenerator) -> void:
 	_mag_node = _find_node(_gun_inst, "magazine")
 	if _mag_node:
 		_mag_home = _mag_node.transform
+	_bolt_node = _find_node(_gun_inst, "bolt")
+	if _bolt_node:
+		_bolt_home = _bolt_node.transform
 	_build_muzzle_flash()
 	# 柔光柱标记
 	var pillar := MeshInstance3D.new()
@@ -220,7 +220,7 @@ func _build_ground_gun(rng: RandomNumberGenerator) -> void:
 func _build_muzzle_flash() -> void:
 	_muzzle = Marker3D.new()
 	_muzzle.name = "Muzzle"
-	_muzzle.position = Vector3(0, 0.055, 0.47) # 枪口（模型 +Z 端）
+	_muzzle.position = Vector3(0.56, 0.13, 0) # 枪口（模型 +X 端枪管尖，管线高约 0.13）
 	_gun_inst.add_child(_muzzle)
 	_flash = MeshInstance3D.new()
 	var quad := QuadMesh.new()
@@ -275,17 +275,17 @@ func start_pickup() -> void:
 	_mount.name = "GunMount"
 	_hands.attach_item(Hands.Side.RIGHT, _mount)
 
-## 持枪视图缩放：世界里 0.91m 的枪按 1:1 摆到眼前过大，视图模型惯例缩到 0.58
-const VIEW_SCALE := 0.58
-## 左手支撑点（枪局部坐标）：护木前段下方——离握把够远，双手在画面里分得开
-const SUPPORT_LOCAL := Vector3(0, -0.17, 0.10)
+## 持枪视图缩放：栓动步枪全长 1.10m，缩到约 0.55m 摆到眼前
+const VIEW_SCALE := 0.5
+## 左手支撑点（枪局部坐标）：前护木下方（+X 为枪口方向，枪身底面 y≈0）——离握把够远，双手分得开
+const SUPPORT_LOCAL := Vector3(0.28, -0.01, 0)
 
-## 视图系里枪的目标变换：握把对右掌心，枪口朝视图 -Z，整体按 VIEW_SCALE 缩放
+## 视图系里枪的目标变换：握把对右掌心；基旋转绕 Y +90° 把模型 +X（枪口）对到视图 -Z
 func _desired_view_xf(extra_rot: Vector3, extra_off: Vector3) -> Transform3D:
 	var anchor := _hands.get_anchor(Hands.Side.RIGHT)
-	var base := Transform3D(Basis.from_euler(Vector3(0, PI, 0)).scaled(Vector3.ONE * VIEW_SCALE), Vector3(0, 0.05, -0.10))
+	var base := Transform3D(Basis.from_euler(Vector3(0, PI / 2.0, 0)).scaled(Vector3.ONE * VIEW_SCALE), Vector3(0, 0.05, -0.13))
 	var rot := Transform3D(Basis.from_euler(extra_rot), Vector3.ZERO)
-	var pivot := Transform3D(Basis.IDENTITY, Vector3(0, 0, -0.13))
+	var pivot := Transform3D(Basis.IDENTITY, Vector3(0, 0, -0.03))
 	var xf := Transform3D(Basis.IDENTITY, anchor.global_position + extra_off) * pivot * rot * pivot.affine_inverse() * base
 	return xf
 
@@ -486,10 +486,12 @@ func _process(delta: float) -> void:
 					_hands.set_hold_left_target(sup, true)
 				else:
 					_hands.set_hold_left_target(Vector3.ZERO, false)
-			# 弹夹动画
+			# 弹夹/枪栓动画（本枪无弹夹节点：换弹时后拉枪栓代替）
 			if _mag_node:
 				_mag_node.visible = bool(vis["mag_visible"])
 				_mag_node.transform = Transform3D(_mag_home.basis, _mag_home.origin + Vector3(0, -float(vis["mag_drop"]), 0))
+			elif _bolt_node:
+				_bolt_node.transform = Transform3D(_bolt_home.basis, _bolt_home.origin + Vector3(-float(vis["mag_drop"]) * 0.35, 0, 0))
 			# 开火
 			_fire_cd -= delta
 			if _firing and _busy_t < 0.0 and _fire_cd <= 0.0:
@@ -555,4 +557,6 @@ func debug_action_visual(kind: String, t: float) -> void:
 	if _mag_node:
 		_mag_node.visible = bool(vis.get("mag_visible", true))
 		_mag_node.transform = Transform3D(_mag_home.basis, _mag_home.origin + Vector3(0, -float(vis.get("mag_drop", 0.0)), 0))
+	elif _bolt_node:
+		_bolt_node.transform = Transform3D(_bolt_home.basis, _bolt_home.origin + Vector3(-float(vis.get("mag_drop", 0.0)) * 0.35, 0, 0))
 	_busy_kind = ""
