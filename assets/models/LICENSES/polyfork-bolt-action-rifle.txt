@@ -1,0 +1,4 @@
+Bolt-Action Rifle (bolt-action-rifle-2f1793)
+Source: Polyfork — https://polyfork.dev/asset/bolt-action-rifle-2f1793
+Free low-poly model; mesh file shared under CC BY 4.0 (credit: Polyfork).
+Used in 《云栖谷》 as the player rifle.
