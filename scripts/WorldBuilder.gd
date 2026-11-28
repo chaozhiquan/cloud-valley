@@ -1,72 +1,39 @@
 class_name WorldBuilder
 extends RefCounted
-## 程序化构建整个世界：地形/湖水/云仍为代码生成；植被/岩石/花草改用
-## Kenney Nature Kit（CC0，见 assets/models/LICENSES/）的 GLB 模型：
-## 导入网格按材质名重映射成本场景的配色、烘焙为顶点色后走 MultiMesh 实例化。
+## 世界构建 v4：地形网格（顶点色）+ 弯月湖水面 + 3DGarden 自然包分区散布 + 云。
+## 分区：中央花原（草毯/花丛/阔叶树）、东北松林坡（松林+林下）、东南弯月湖（湖畔）、
+## 西北主峰（雪松/岩石）。植被全部走 MultiMesh + 风吹顶点着色器；树与石带体积碰撞。
 
-const SEG := 160 ## 地形分段数（161x161 顶点 ≈ 26k 顶点 / 51k 三角）
-const TREE_PINE_COUNT := 205
-const TREE_LEAF_COUNT := 145
-const ROCK_COUNT := 80
+const GARDEN := "res://assets/models/3dgarden/"
 
-const MODEL_DIR := "res://assets/models/kenney/"
+static var lite_mode := false ## 截图快速模式：关植被投影（软件渲染太慢），正式运行不受影响
 
-## Kenney 调色板名 → 本场景配色（原包是青蓝绿，与本地形深绿系打架，按名换色）
-const PALETTE := {
-	"leafsDark": Color(0.13, 0.36, 0.16),
-	"leafsGreen": Color(0.23, 0.51, 0.20),
-	"leafs": Color(0.23, 0.51, 0.20),
-	"woodBarkDark": Color(0.30, 0.19, 0.11),
-	"woodBark": Color(0.40, 0.26, 0.15),
-	"dirt": Color(0.46, 0.44, 0.42),
-	"grass": Color(0.36, 0.58, 0.26),
-	"colorRed": Color(0.78, 0.32, 0.30),
-	"colorYellow": Color(0.92, 0.70, 0.25),
-	"colorPurple": Color(0.50, 0.40, 0.70),
-	"colorWhite": Color(0.92, 0.90, 0.85),
-	"_defaultMat": Color(0.38, 0.55, 0.30),
-}
-
-var tree_positions: Array[Vector3] = []
-
-var _mat_vc: StandardMaterial3D
-var _model_cache: Dictionary = {}
-
-func _init() -> void:
-	_mat_vc = StandardMaterial3D.new()
-	_mat_vc.vertex_color_use_as_albedo = true
-	_mat_vc.roughness = 0.95
-	_mat_vc.albedo_color = Color.WHITE
+var tree_positions: Array[Vector3] = [] ## 碰撞校验/调试用
+var density_meshes: Array[MultiMesh] = [] ## 画质设置：可按比例增减实例数的植被（草/花）
+var density_full: Array[int] = []
+var shadow_nodes: Array[MultiMeshInstance3D] = [] ## 画质设置：可开关投影的树木节点
 
 # ---------------------------------------------------------------- 地形
-func build_terrain(hf: HeightField) -> Node3D:
-	var root := Node3D.new()
-	root.name = "Terrain"
-	var step := HeightField.SIZE / SEG
-	var n := SEG + 1
+func build_terrain(hf: HeightField) -> MeshInstance3D:
+	var seg := 160
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()
 	var colors := PackedColorArray()
 	var indices := PackedInt32Array()
-	verts.resize(n * n)
-	normals.resize(n * n)
-	colors.resize(n * n)
-	for j in n:
-		for i in n:
-			var x := -HeightField.HALF + i * step
-			var z := -HeightField.HALF + j * step
-			var idx := j * n + i
-			var h := hf.height_at(x, z)
-			verts[idx] = Vector3(x, h, z)
-			normals[idx] = hf.normal_at(x, z)
-			colors[idx] = hf.color_at(x, z)
-	for j in SEG:
-		for i in SEG:
-			var a := j * n + i
+	for iz in seg + 1:
+		for ix in seg + 1:
+			var x := -HeightField.HALF + ix * (HeightField.SIZE / seg)
+			var z := -HeightField.HALF + iz * (HeightField.SIZE / seg)
+			verts.append(Vector3(x, hf.height_at(x, z), z))
+			normals.append(hf.normal_at(x, z))
+			colors.append(hf.color_at(x, z))
+	for iz in seg:
+		for ix in seg:
+			var a := iz * (seg + 1) + ix
 			var b := a + 1
-			var c := a + n
+			var c := a + seg + 1
 			var d := c + 1
-			indices.append_array([a, b, c, b, d, c]) # Godot 前面=顺时针（自上而下看），绕序反了会被剔除/射线不中
+			indices.append_array([a, b, c, b, d, c]) # 绕序：自上而下顺时针为正面，反了会被剔除/射线不中
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -75,596 +42,615 @@ func build_terrain(hf: HeightField) -> Node3D:
 	arrays[Mesh.ARRAY_INDEX] = indices
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.95
+	mat.metallic = 0.0
+	mesh.surface_set_material(0, mat)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
-	mi.material_override = _mat_vc
-	root.add_child(mi)
+	mi.name = "Terrain"
 	# 碰撞：与可见网格同一份三角面（HeightMapShape3D 缩放后射线/碰撞只覆盖 1/4 象限，实测弃用）
 	var faces := PackedVector3Array()
 	faces.resize(indices.size())
 	for k in indices.size():
 		faces[k] = verts[indices[k]]
-	var shape := ConcavePolygonShape3D.new()
-	shape.set_faces(faces)
+	var cshape := ConcavePolygonShape3D.new()
+	cshape.set_faces(faces)
 	var col := CollisionShape3D.new()
-	col.shape = shape
+	col.shape = cshape
 	var body := StaticBody3D.new()
 	body.name = "TerrainBody"
 	body.add_child(col)
-	root.add_child(body)
-	return root
-
-# ---------------------------------------------------------------- 湖水
-func build_water() -> MeshInstance3D:
-	var pm := PlaneMesh.new()
-	pm.size = Vector2(150, 150)
-	var mat := ShaderMaterial.new()
-	mat.shader = load("res://shaders/water.gdshader")
-	pm.material = mat
-	var mi := MeshInstance3D.new()
-	mi.mesh = pm
-	mi.position = Vector3(HeightField.LAKE_CENTER.x, HeightField.WATER_Y, HeightField.LAKE_CENTER.y)
-	mi.name = "Lake"
+	mi.add_child(body)
 	return mi
 
-# ---------------------------------------------------------------- 模型加载（烘焙顶点色）
-## 载入 Kenney GLB，把每个 surface 按其材质名查 PALETTE 得到颜色，
-## 全部 surface 合并成一张带顶点色的 ArrayMesh（保留导入节点的整体变换）。
-func load_model_mesh(file_name: String) -> ArrayMesh:
-	if _model_cache.has(file_name):
-		return _model_cache[file_name]
-	var ps := load(MODEL_DIR + file_name) as PackedScene
-	var result: ArrayMesh = null
-	if ps != null:
-		var inst := ps.instantiate()
-		var a := _new_arrays()
-		_bake_node(inst, Transform3D.IDENTITY, a)
-		if a["v"].size() > 0:
-			result = _finish_mesh(a)
-		inst.free()
-	_model_cache[file_name] = result
-	return result
+# ---------------------------------------------------------------- 水面（弯月湖）
+func build_water() -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = "Water"
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(130.0, 130.0)
+	plane.subdivide_width = 48
+	plane.subdivide_depth = 48
+	mi.mesh = plane
+	mi.position = Vector3(HeightField.LAKE_CENTER.x, HeightField.WATER_Y, HeightField.LAKE_CENTER.y)
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode diffuse_lambert, specular_disabled;
+uniform vec4 shallow_color : source_color = vec4(0.15, 0.46, 0.60, 1.0);
+uniform vec4 deep_color : source_color = vec4(0.02, 0.21, 0.40, 1.0);
+varying vec2 wpos;
+void vertex() {
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	wpos = wp.xz;
+	VERTEX.y += sin(wp.x * 0.32 + TIME * 1.25) * 0.045 + cos(wp.z * 0.27 + TIME * 0.9) * 0.045;
+}
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+void fragment() {
+	float n = vnoise(wpos * 0.55 + vec2(TIME * 0.22, TIME * 0.13)) * 0.65
+		+ vnoise(wpos * 1.7 - vec2(TIME * 0.16, 0.0)) * 0.35;
+	vec3 col = mix(shallow_color.rgb, deep_color.rgb, smoothstep(0.15, 0.70, n));
+	float sparkle = smoothstep(0.93, 1.0, vnoise(wpos * 3.4 + vec2(TIME * 0.7, -TIME * 0.5)));
+	col += sparkle * 0.18;
+	ALBEDO = col;
+	ROUGHNESS = 0.55;
+}
+"""
+	var smat := ShaderMaterial.new()
+	smat.shader = shader
+	mi.material_override = smat
+	return mi
 
-func _bake_node(node: Node, parent_xf: Transform3D, a: Dictionary) -> void:
-	var xf := parent_xf
-	if node is Node3D:
-		xf = parent_xf * (node as Node3D).transform
-	if node is MeshInstance3D:
-		var mi := node as MeshInstance3D
-		var mesh := mi.mesh
-		for s in mesh.get_surface_count():
-			var mat := mesh.surface_get_material(s)
-			var mat_name := ""
-			if mat != null:
-				mat_name = mat.resource_name
-			var tint: Color = PALETTE.get(mat_name, Color(0.5, 0.5, 0.5))
-			if mat_name == "" and mat is StandardMaterial3D:
-				tint = (mat as StandardMaterial3D).albedo_color
-			_append_surface(a, mesh, s, xf, tint)
-	for c in node.get_children():
-		_bake_node(c, xf, a)
+# ---------------------------------------------------------------- 3DGarden 模型工具
+static var _wind_shader: Shader = null
 
-func _append_surface(arrays: Dictionary, src: Mesh, surf: int, xf: Transform3D, tint: Color) -> void:
-	var sa := src.surface_get_arrays(surf)
-	var sv: PackedVector3Array = sa[Mesh.ARRAY_VERTEX]
-	var sn: PackedVector3Array = sa[Mesh.ARRAY_NORMAL]
-	var si: PackedInt32Array = sa[Mesh.ARRAY_INDEX]
-	var base: int = arrays["v"].size()
-	var nb := xf.basis.inverse().transposed()
-	for k in sv.size():
-		arrays["v"].append(xf * sv[k])
-		arrays["n"].append((nb * sn[k]).normalized() if sn.size() == sv.size() else Vector3.UP)
-		arrays["c"].append(tint)
-	if si.size() > 0:
-		for k in si.size():
-			arrays["i"].append(base + si[k])
-	else:
-		for k in sv.size():
-			arrays["i"].append(base + k)
-
-func _finish_mesh(arrays: Dictionary) -> ArrayMesh:
-	var out: Array = []
-	out.resize(Mesh.ARRAY_MAX)
-	out[Mesh.ARRAY_VERTEX] = arrays["v"]
-	out[Mesh.ARRAY_NORMAL] = arrays["n"]
-	out[Mesh.ARRAY_COLOR] = arrays["c"]
-	out[Mesh.ARRAY_INDEX] = arrays["i"]
-	var m := ArrayMesh.new()
-	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out)
+## 带风吹动画的材质：按归一化高度加权摆动，相位取世界坐标（整片草原过阵风）；着色器对象全场共享，只编译一次
+func _wind_material(tex: Texture2D, height_m: float, amp: float, power: float) -> ShaderMaterial:
+	if _wind_shader == null:
+		_wind_shader = Shader.new()
+		_wind_shader.code = """
+shader_type spatial;
+render_mode diffuse_lambert, specular_disabled, cull_disabled;
+uniform sampler2D atlas : source_color, filter_linear_mipmap;
+uniform float height_m = 1.0;
+uniform float sway_amp = 0.1;
+uniform float sway_pow = 1.5;
+void vertex() {
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float yn = clamp(VERTEX.y / height_m, 0.0, 1.0);
+	float w = pow(yn, sway_pow);
+	float ph = wp.x * 0.33 + wp.z * 0.27;
+	float gust = sin(TIME * 0.8 + wp.x * 0.045 + wp.z * 0.032) * 0.5 + 0.5;
+	float sw = sin(TIME * 1.6 + ph) * 0.6 + sin(TIME * 2.9 + ph * 1.7) * 0.4;
+	vec2 dir = vec2(0.8, 0.6);
+	VERTEX.xz += dir * (sw * sway_amp * w * (0.35 + 0.65 * gust));
+	VERTEX.y -= abs(sw) * sway_amp * 0.25 * w;
+}
+void fragment() {
+	vec4 tex = texture(atlas, UV);
+	ALBEDO = tex.rgb * COLOR.rgb;
+	ROUGHNESS = 0.9;
+	SPECULAR = 0.0;
+}
+"""
+	var m := ShaderMaterial.new()
+	m.shader = _wind_shader
+	m.set_shader_parameter("atlas", tex)
+	m.set_shader_parameter("height_m", height_m)
+	m.set_shader_parameter("sway_amp", amp)
+	m.set_shader_parameter("sway_pow", power)
 	return m
 
-func _new_arrays() -> Dictionary:
-	return {"v": PackedVector3Array(), "n": PackedVector3Array(), "c": PackedColorArray(), "i": PackedInt32Array()}
-
-
-# ---------------------------------------------------------------- Quaternius（CC0）烘焙：按 albedo 分类重着色
-const QUAT_DIR := "res://assets/models/quaternius/"
-
-# POLYGON 风高饱和黄绿系（试验区定版配方，全图推广）
-const LEAF_LIGHT := Color(0.55, 0.80, 0.25)
-const LEAF_FRESH := Color(0.34, 0.72, 0.20)
-const LEAF_DEEP := Color(0.17, 0.49, 0.15)
-const LEAF_PINE := Color(0.24, 0.58, 0.19)
-const LEAF_AUTUMN := Color(0.82, 0.62, 0.17)
-const Q_BARK := Color(0.40, 0.27, 0.16)
-const Q_BARK_WHITE := Color(0.87, 0.86, 0.80)
-const Q_BERRY := Color(0.78, 0.18, 0.20)
-const Q_ROCK := Color(0.56, 0.52, 0.46)
-const Q_DARK := Color(0.30, 0.30, 0.30)
-
-const GRASS_TOTAL := 30000 # 全图草丛上限（自生成草簇 28 tris/株，30000 株 ≈ 84 万 tris，手机友好）
-const TREE_TOTAL := 430
-
-var _quat_cache: Dictionary = {}
-
-func _quat_tint_for(albedo: Color, leaf_tint: Color) -> Color:
-	var mx := maxf(albedo.r, maxf(albedo.g, albedo.b))
-	var mn := minf(albedo.r, minf(albedo.g, albedo.b))
-	var sat := mx - mn
-	if albedo.g >= albedo.r and albedo.g >= albedo.b and sat > 0.04:
-		return leaf_tint
-	if albedo.r > 0.5 and albedo.g < 0.25:
-		return Q_BERRY
-	if mx > 0.65 and sat < 0.06:
-		return Q_BARK_WHITE
-	if sat < 0.06:
-		return Q_DARK if mx < 0.3 else Q_ROCK
-	return Q_BARK
-
-func load_quaternius_mesh(file_name: String, leaf_tint: Color) -> ArrayMesh:
-	var key := file_name + "|" + str(leaf_tint)
-	if _quat_cache.has(key):
-		return _quat_cache[key]
-	var ps := load(QUAT_DIR + file_name) as PackedScene
-	var result: ArrayMesh = null
-	if ps != null:
-		var inst := ps.instantiate()
-		var a := _new_arrays()
-		_bake_node_albedo(inst, Transform3D.IDENTITY, a, leaf_tint)
-		if a["v"].size() > 0:
-			result = _finish_mesh(a)
+## 加载模型：返回 {mesh, tex, height}（网格取自实例化场景的第一个 MeshInstance3D）
+func _load_model(file: String) -> Dictionary:
+	var ps := load(GARDEN + file) as PackedScene
+	if ps == null:
+		return {}
+	var inst := ps.instantiate()
+	var found := _first_mesh_instance(inst)
+	if found == null:
 		inst.free()
-	_quat_cache[key] = result
-	return result
+		return {}
+	var mi := found as MeshInstance3D
+	var mesh := mi.mesh
+	var tex: Texture2D = null
+	if mesh.get_surface_count() > 0:
+		var sm := mesh.surface_get_material(0)
+		if sm is StandardMaterial3D:
+			tex = (sm as StandardMaterial3D).albedo_texture
+	var aabb := mesh.get_aabb()
+	var out := {"mesh": mesh, "tex": tex, "height": aabb.size.y, "aabb": aabb}
+	inst.free()
+	return out
 
-func _bake_node_albedo(node: Node, parent_xf: Transform3D, a: Dictionary, leaf_tint: Color) -> void:
-	var xf := parent_xf
-	if node is Node3D:
-		xf = parent_xf * (node as Node3D).transform
-	if node is MeshInstance3D:
-		var mi := node as MeshInstance3D
-		var mesh := mi.mesh
-		if mesh:
-			for s in mesh.get_surface_count():
-				var mat := mesh.surface_get_material(s)
-				var albedo := Color(0.5, 0.5, 0.5)
-				if mat is StandardMaterial3D:
-					albedo = (mat as StandardMaterial3D).albedo_color
-				_append_surface(a, mesh, s, xf, _quat_tint_for(albedo, leaf_tint))
-	for c in node.get_children():
-		_bake_node_albedo(c, xf, a, leaf_tint)
+func _first_mesh_instance(n: Node) -> MeshInstance3D:
+	if n is MeshInstance3D:
+		return n as MeshInstance3D
+	for c in n.get_children():
+		var r := _first_mesh_instance(c)
+		if r:
+			return r
+	return null
 
-## 程序化草簇：7 片宽叶放射（基部深→叶尖亮的顶点色渐变），剪影宽大、稀疏时也读作草团
-func _make_grass_mesh(tint: Color) -> ArrayMesh:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 777 + int(tint.r * 1000.0) + int(tint.g * 100.0)
-	var a := _new_arrays()
-	var base_i := 0
-	for blade in 7:
-		var ang := float(blade) / 7.0 * TAU + rng.randf_range(-0.25, 0.25)
-		var dir := Vector3(cos(ang), 0, sin(ang))
-		var side := Vector3(-sin(ang), 0, cos(ang))
-		var tilt := rng.randf_range(0.22, 0.48)
-		var hgt := rng.randf_range(0.55, 0.85)
-		var hw := rng.randf_range(0.05, 0.085)
-		var p0 := Vector3(0, -0.28, 0) # 基部埋入地下 0.28：吸收地形网格与解析高度的偏差，防整簇下沉消失
-		var p1 := dir * (tilt * hgt * 0.45) + Vector3(0, hgt * 0.55, 0)
-		var p2 := dir * (tilt * hgt) + Vector3(0, hgt, 0)
-		var nrm := Vector3(dir.x, 0.4, dir.z).normalized()
-		var c0 := tint * 0.5
-		var c1 := tint * 0.85
-		var c2 := Color(minf(tint.r * 1.2, 1.0), minf(tint.g * 1.15, 1.0), tint.b * 1.1)
-		var rows := [
-			[p0 - side * hw, c0], [p0 + side * hw, c0],
-			[p1 - side * hw * 0.55, c1], [p1 + side * hw * 0.55, c1],
-			[p2, c2],
-		]
-		for r in rows:
-			a["v"].append(r[0])
-			a["n"].append(nrm)
-			a["c"].append(r[1])
-		for idx in [0, 1, 2, 1, 3, 2, 2, 3, 4]:
-			a["i"].append(base_i + idx)
-		base_i += 5
-	return _finish_mesh(a)
-
-func _pick_weighted(rng: RandomNumberGenerator, weights: Array) -> int:
-	var total := 0.0
-	for w in weights:
-		total += float(w)
-	var r := rng.randf() * total
-	for i in weights.size():
-		r -= float(weights[i])
-		if r <= 0.0:
-			return i
-	return weights.size() - 1
-
-func _ground_ok(hf: HeightField, x: float, z: float, h_min: float, h_max: float, slope_max: float) -> bool:
-	var h := hf.height_at(x, z)
-	if h < h_min or h > h_max:
-		return false
-	return hf.slope_at(x, z) <= slope_max
-
-func _spawn_clear(x: float, z: float, dist: float) -> bool:
-	return Vector2(x - HeightField.SPAWN_POS.x, z - HeightField.SPAWN_POS.y).length() < dist
-
-func _corridor_clear(hf: HeightField, x: float, z: float) -> bool:
-	var st := hf.segment_t(x, z)
-	return st > 0.02 and st < 0.98 and hf.segment_dist(x, z) < 15.0
-
-
-# ---------------------------------------------------------------- 散布
-func _make_multimesh(mesh: Mesh, transforms: Array[Transform3D], colors: Array[Color], shadow: bool) -> MultiMeshInstance3D:
+## 一组同模型实例 → 一个 MultiMesh 节点（shadow=true 时投真实阴影，仅树木开；density=true 的登记给画质设置缩放）
+func _make_multimesh(model: Dictionary, transforms: Array, amp: float, power: float, shadow: bool = false, density: bool = false) -> MultiMeshInstance3D:
+	if model.is_empty() or transforms.is_empty():
+		return null
+	var mesh := model["mesh"] as ArrayMesh
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_colors = true
 	mm.mesh = mesh
 	mm.instance_count = transforms.size()
 	for i in transforms.size():
 		mm.set_instance_transform(i, transforms[i])
-		mm.set_instance_color(i, colors[i])
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
-	mmi.material_override = _mat_vc
-	if not shadow:
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.custom_aabb = AABB(Vector3(-280, -60, -280), Vector3(560, 200, 560)) # 实例遍布全图，关掉按单体 AABB 的错误剔除
+	if model["tex"] != null:
+		mmi.material_override = _wind_material(model["tex"], float(model["height"]), amp, power)
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if (shadow and not lite_mode) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if density:
+		density_meshes.append(mm)
+		density_full.append(transforms.size())
+	if shadow:
+		shadow_nodes.append(mmi)
 	return mmi
 
-func _tint(rng: RandomNumberGenerator, lo := 0.88, hi := 1.05) -> Color:
-	return Color(rng.randf_range(lo, hi), rng.randf_range(lo, hi), rng.randf_range(lo - 0.04, hi))
+func _xf(pos: Vector3, rot_y: float, s: float) -> Transform3D:
+	return Transform3D(Basis(Vector3.UP, rot_y).scaled(Vector3(s, s, s)), pos)
 
+# ---------------------------------------------------------------- 散布主入口
 func scatter(hf: HeightField, rng: RandomNumberGenerator) -> Node3D:
 	var root := Node3D.new()
-	root.name = "Vegetation"
+	root.name = "Scatter"
 	tree_positions.clear()
-	var total := 0
-
-	# ============ 树：Quaternius（6 色变体）+ Kenney（4 变体），成簇 3–7 棵 ============
-	var tree_defs := [
-		{"mesh": load_quaternius_mesh("CommonTree_1.fbx", LEAF_FRESH), "s": 2.25, "w": 3.0, "sink": 0.06, "boost": Color(1, 1, 1)},
-		{"mesh": load_quaternius_mesh("CommonTree_2.fbx", LEAF_LIGHT), "s": 1.90, "w": 3.0, "sink": 0.06, "boost": Color(1, 1, 1)},
-		{"mesh": load_quaternius_mesh("BirchTree_1.fbx", LEAF_LIGHT), "s": 1.70, "w": 2.0, "sink": 0.06, "boost": Color(1, 1, 1)},
-		{"mesh": load_quaternius_mesh("PineTree_1.fbx", LEAF_PINE), "s": 2.10, "w": 2.0, "sink": 0.06, "boost": Color(1, 1, 1)},
-		{"mesh": load_quaternius_mesh("PineTree_2.fbx", LEAF_DEEP), "s": 1.80, "w": 2.0, "sink": 0.06, "boost": Color(1, 1, 1)},
-		{"mesh": load_quaternius_mesh("CommonTree_1.fbx", LEAF_AUTUMN), "s": 2.10, "w": 1.0, "sink": 0.06, "boost": Color(1, 1, 1)},
-		{"mesh": load_model_mesh("tree_oak.glb"), "s": 5.5, "w": 2.0, "sink": 0.10, "boost": Color(1.10, 1.06, 0.86)},
-		{"mesh": load_model_mesh("tree_detailed.glb"), "s": 5.4, "w": 2.0, "sink": 0.10, "boost": Color(1.10, 1.06, 0.86)},
-		{"mesh": load_model_mesh("tree_pineDefaultA.glb"), "s": 5.5, "w": 2.0, "sink": 0.10, "boost": Color(1.10, 1.06, 0.86)},
-		{"mesh": load_model_mesh("tree_pineTallA.glb"), "s": 6.1, "w": 1.0, "sink": 0.10, "boost": Color(1.10, 1.06, 0.86)},
-	]
-	var tree_weights: Array = []
-	var tree_xf: Array = []
-	var tree_col: Array = []
-	var under_xf: Array = [] # 树下草窝：每棵树脚边补一圈草簇，保证林下不秃（不占分区配额）
-	var under_col: Array = []
-	for d in tree_defs:
-		tree_weights.append(d["w"])
-		tree_xf.append([])
-		tree_col.append([])
-	var tree_count := 0
-	var cattempts := 0
-	while tree_count < TREE_TOTAL and cattempts < 400:
-		cattempts += 1
-		var cx := rng.randf_range(-185.0, 185.0)
-		var cz := rng.randf_range(-185.0, 185.0)
-		if not _ground_ok(hf, cx, cz, 1.3, 27.0, 0.32):
-			continue
-		if _spawn_clear(cx, cz, 13.0) or _corridor_clear(hf, cx, cz):
-			continue
-		var n := rng.randi_range(3, 7)
-		for k in n:
-			if tree_count >= TREE_TOTAL:
-				break
-			var x := cx + rng.randf_range(-5.5, 5.5)
-			var z := cz + rng.randf_range(-5.5, 5.5)
-			if absf(x) > 190.0 or absf(z) > 190.0:
-				continue
-			if not _ground_ok(hf, x, z, 1.3, 27.0, 0.38):
-				continue
-			if _spawn_clear(x, z, 11.0) or _corridor_clear(hf, x, z):
-				continue
-			var ok := true
-			for q in tree_positions:
-				if Vector2(x - q.x, z - q.z).length() < 2.3:
-					ok = false
-					break
-			if not ok:
-				continue
-			var di := _pick_weighted(rng, tree_weights)
-			var def: Dictionary = tree_defs[di]
-			var h := hf.height_at(x, z)
-			var sc: float = def["s"] * rng.randf_range(0.85, 1.2)
-			(tree_xf[di] as Array).append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * sc), Vector3(x, h - float(def["sink"]), z)))
-			var b: Color = def["boost"]
-			var jt := _tint(rng)
-			(tree_col[di] as Array).append(Color(b.r * jt.r, b.g * jt.g, b.b * jt.b))
-			tree_positions.append(Vector3(x, h, z))
-			tree_count += 1
-			for u in 7:
-				var ux := x + rng.randf_range(-2.3, 2.3)
-				var uz := z + rng.randf_range(-2.3, 2.3)
-				var uh := hf.height_at(ux, uz)
-				if uh < 0.6:
-					continue
-				var ub := Basis(Vector3.UP, rng.randf() * TAU)
-				under_xf.append(Transform3D(ub.scaled(Vector3(rng.randf_range(0.9, 1.4), rng.randf_range(0.95, 1.4), rng.randf_range(0.9, 1.4))), Vector3(ux, uh + 0.05, uz)))
-				under_col.append(_tint(rng, 0.92, 1.08))
-	for di in tree_defs.size():
-		var xfs: Array[Transform3D] = []
-		xfs.assign(tree_xf[di])
-		var cols: Array[Color] = []
-		cols.assign(tree_col[di])
-		if xfs.size() > 0:
-			root.add_child(_make_multimesh(tree_defs[di]["mesh"], xfs, cols, true))
-			total += xfs.size()
-
-	# ============ 岩石：Kenney 3 变体（原规则）+ Quaternius Rock_1 ============
-	var rock_variants := [
-		{"mesh": load_model_mesh("rock_smallA.glb"), "base": 2.6},
-		{"mesh": load_model_mesh("rock_largeA.glb"), "base": 3.4},
-		{"mesh": load_model_mesh("rock_largeB.glb"), "base": 2.8},
-	]
-	var rock_xf: Array = [[], [], []]
-	var rock_col: Array = [[], [], []]
-	var attempts := 0
-	var placed := 0
-	while placed < ROCK_COUNT and attempts < ROCK_COUNT * 60:
-		attempts += 1
-		var x := rng.randf_range(-190.0, 190.0)
-		var z := rng.randf_range(-190.0, 190.0)
-		var h := hf.height_at(x, z)
-		if h < 0.4 or h > 45.0:
-			continue
-		if hf.slope_at(x, z) > 0.62:
-			continue
-		var vi := placed % 3
-		var base: float = rock_variants[vi]["base"]
-		var s := Vector3(base * rng.randf_range(0.55, 1.5), base * rng.randf_range(0.5, 1.05), base * rng.randf_range(0.55, 1.5))
-		(rock_xf[vi] as Array).append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(s), Vector3(x, h - 0.16 * s.y, z)))
-		var g := rng.randf_range(0.8, 1.03)
-		(rock_col[vi] as Array).append(Color(g, g, g))
-		placed += 1
-	for vi in 3:
-		var xfs: Array[Transform3D] = []
-		xfs.assign(rock_xf[vi])
-		var cols: Array[Color] = []
-		cols.assign(rock_col[vi])
-		if xfs.size() > 0:
-			root.add_child(_make_multimesh(rock_variants[vi]["mesh"], xfs, cols, true))
-			total += xfs.size()
-	var qrock_mesh := load_quaternius_mesh("Rock_1.fbx", LEAF_FRESH)
-	var qr_xf: Array[Transform3D] = []
-	var qr_col: Array[Color] = []
-	attempts = 0
-	placed = 0
-	while placed < 24 and attempts < 24 * 60:
-		attempts += 1
-		var x := rng.randf_range(-190.0, 190.0)
-		var z := rng.randf_range(-190.0, 190.0)
-		if not _ground_ok(hf, x, z, 0.5, 40.0, 0.6):
-			continue
-		var h := hf.height_at(x, z)
-		var b := Basis(Vector3.UP, rng.randf() * TAU)
-		b = Basis(Vector3.RIGHT, rng.randf_range(-0.12, 0.12)) * b
-		qr_xf.append(Transform3D(b.scaled(Vector3.ONE * rng.randf_range(1.3, 2.4)), Vector3(x, h - 0.30, z)))
-		qr_col.append(_tint(rng, 0.8, 1.0))
-		placed += 1
-	if qr_xf.size() > 0:
-		root.add_child(_make_multimesh(qrock_mesh, qr_xf, qr_col, true))
-		total += qr_xf.size()
-
-	# ============ 花丛：湖畔/出生点簇 + 全图草甸簇，尺度放大保证草海里可见 ============
-	var flower_meshes := [
-		load_model_mesh("flower_redA.glb"),
-		load_model_mesh("flower_yellowA.glb"),
-		load_model_mesh("flower_purpleA.glb"),
-	]
-	var fl_xf: Array = [[], [], []]
-	var fl_col: Array = [[], [], []]
-	attempts = 0
-	var clusters := 0
-	while clusters < 88 and attempts < 88 * 60:
-		attempts += 1
-		var ccx := 0.0
-		var ccz := 0.0
-		if clusters < 58:
-			var near_lake := clusters % 3 != 0
-			var cx := HeightField.LAKE_CENTER.x if near_lake else HeightField.SPAWN_POS.x
-			var cz := HeightField.LAKE_CENTER.y if near_lake else HeightField.SPAWN_POS.y
-			var ang := rng.randf() * TAU
-			var rad := rng.randf_range(24.0, 54.0) if near_lake else rng.randf_range(5.0, 36.0)
-			ccx = cx + cos(ang) * rad
-			ccz = cz + sin(ang) * rad
-		else:
-			ccx = rng.randf_range(-180.0, 180.0)
-			ccz = rng.randf_range(-180.0, 180.0)
-		if absf(ccx) > 190.0 or absf(ccz) > 190.0:
-			continue
-		var ch := hf.height_at(ccx, ccz)
-		if ch < 0.8 or ch > 22.0 or hf.slope_at(ccx, ccz) > 0.20:
-			continue
-		clusters += 1
-		var vi := rng.randi() % 3
-		var in_cluster := rng.randi_range(7, 12)
-		for k in in_cluster:
-			var fx := ccx + rng.randf_range(-1.9, 1.9)
-			var fz := ccz + rng.randf_range(-1.9, 1.9)
-			var fh := hf.height_at(fx, fz)
-			if fh < 0.6 or hf.slope_at(fx, fz) > 0.24:
-				continue
-			var sc := 0.95 * rng.randf_range(0.8, 1.2)
-			(fl_xf[vi] as Array).append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * sc), Vector3(fx, fh - 0.02, fz)))
-			(fl_col[vi] as Array).append(_tint(rng, 0.92, 1.06))
-	for vi in 3:
-		var xfs: Array[Transform3D] = []
-		xfs.assign(fl_xf[vi])
-		var cols: Array[Color] = []
-		cols.assign(fl_col[vi])
-		if xfs.size() > 0:
-			root.add_child(_make_multimesh(flower_meshes[vi], xfs, cols, false))
-			total += xfs.size()
-
-	# ============ 草毯：程序化宽叶草簇三色全图密铺（分区密度，湖岸沙滩 h<0.6 不铺） ============
-	var grass_meshes := [
-		_make_grass_mesh(LEAF_LIGHT),
-		_make_grass_mesh(LEAF_FRESH),
-		_make_grass_mesh(LEAF_DEEP),
-	]
-	var grass_weights := [4.0, 3.5, 2.5]
-	var gr_xf: Array = [[], [], []]
-	var gr_col: Array = [[], [], []]
-	var zone_caps := [18000, 8000, 4000] # 核心（走廊±26m）/ 中圈（±80m）/ 远圈
-	var zone_counts := [0, 0, 0]
-	var gaccepted := 0
-	attempts = 0
-	while gaccepted < GRASS_TOTAL and attempts < GRASS_TOTAL * 16:
-		attempts += 1
-		var x := rng.randf_range(-192.0, 192.0)
-		var z := rng.randf_range(-192.0, 192.0)
-		var dseg := hf.segment_dist(x, z)
-		var zone := 0 if dseg < 26.0 else (1 if dseg < 80.0 else 2)
-		if zone_counts[zone] >= zone_caps[zone]:
-			continue
-		var h := hf.height_at(x, z)
-		if h < 0.6 or h > 26.0:
-			continue
-		if h > 20.0 and dseg > 26.0 and rng.randf() > 0.4:
-			continue # 高度稀疏只针对走廊外的远山（出生点高原 h≈21.5 是核心区，不许误伤）
-		if hf.slope_at(x, z) > 0.85:
-			continue
-		if _spawn_clear(x, z, 2.5):
-			continue
-		var vi := _pick_weighted(rng, grass_weights)
-		var sc_xz := rng.randf_range(0.9, 1.4)
-		var sc_y := rng.randf_range(0.95, 1.4)
-		var b := Basis(Vector3.UP, rng.randf() * TAU)
-		b = Basis(Vector3.RIGHT, rng.randf_range(-0.07, 0.07)) * b
-		(gr_xf[vi] as Array).append(Transform3D(b.scaled(Vector3(sc_xz, sc_y, sc_xz)), Vector3(x, h + 0.05, z)))
-		(gr_col[vi] as Array).append(_tint(rng, 0.92, 1.08))
-		zone_counts[zone] += 1
-		gaccepted += 1
-	for vi in 3:
-		var xfs: Array[Transform3D] = []
-		xfs.assign(gr_xf[vi])
-		var cols: Array[Color] = []
-		cols.assign(gr_col[vi])
-		if xfs.size() > 0:
-			root.add_child(_make_multimesh(grass_meshes[vi], xfs, cols, false))
-			total += xfs.size()
-	# 树下草窝并入三色草网（轮流分配变体）
-	if under_xf.size() > 0:
-		var u_per: Array = [[], [], []]
-		var uc_per: Array = [[], [], []]
-		for i in under_xf.size():
-			u_per[i % 3].append(under_xf[i])
-			uc_per[i % 3].append(under_col[i])
-		for vi in 3:
-			var uxfs: Array[Transform3D] = []
-			uxfs.assign(u_per[vi])
-			var ucols: Array[Color] = []
-			ucols.assign(uc_per[vi])
-			if uxfs.size() > 0:
-				root.add_child(_make_multimesh(grass_meshes[vi], uxfs, ucols, false))
-				total += uxfs.size()
-		gaccepted += under_xf.size()
-
-	# ============ 灌木：Quaternius 两品 + Kenney 灌木，成团分布 ============
-	var bush_defs := [
-		{"mesh": load_quaternius_mesh("Bush_1.fbx", LEAF_FRESH), "s": 1.6, "sink": 0.05},
-		{"mesh": load_quaternius_mesh("BushBerries_1.fbx", LEAF_DEEP), "s": 1.6, "sink": 0.05},
-		{"mesh": load_quaternius_mesh("Bush_1.fbx", LEAF_LIGHT), "s": 1.6, "sink": 0.05},
-		{"mesh": load_model_mesh("plant_bush.glb"), "s": 3.2, "sink": 0.04},
-	]
-	var bu_xf: Array = [[], [], [], []]
-	var bu_col: Array = [[], [], [], []]
-	attempts = 0
-	var bclumps := 0
-	while bclumps < 34 and attempts < 34 * 60:
-		attempts += 1
-		var cx := rng.randf_range(-180.0, 180.0)
-		var cz := rng.randf_range(-180.0, 180.0)
-		if not _ground_ok(hf, cx, cz, 1.0, 24.0, 0.4):
-			continue
-		if _spawn_clear(cx, cz, 10.0):
-			continue
-		bclumps += 1
-		var n := rng.randi_range(3, 6)
-		for k in n:
-			var x := cx + rng.randf_range(-2.2, 2.2)
-			var z := cz + rng.randf_range(-2.2, 2.2)
-			if absf(x) > 190.0 or absf(z) > 190.0:
-				continue
-			if not _ground_ok(hf, x, z, 1.0, 24.0, 0.45):
-				continue
-			if _spawn_clear(x, z, 9.0):
-				continue
-			var di := rng.randi_range(0, bush_defs.size() - 1)
-			var def: Dictionary = bush_defs[di]
-			var h := hf.height_at(x, z)
-			var sc: float = def["s"] * rng.randf_range(0.8, 1.3)
-			(bu_xf[di] as Array).append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * sc), Vector3(x, h - float(def["sink"]), z)))
-			(bu_col[di] as Array).append(_tint(rng))
-	for di in bush_defs.size():
-		var xfs: Array[Transform3D] = []
-		xfs.assign(bu_xf[di])
-		var cols: Array[Color] = []
-		cols.assign(bu_col[di])
-		if xfs.size() > 0:
-			root.add_child(_make_multimesh(bush_defs[di]["mesh"], xfs, cols, true))
-			total += xfs.size()
-
-	print("SCATTER trees=", tree_count, " grass=", gaccepted, " zones=", zone_counts, " total=", total)
+	var body := StaticBody3D.new()
+	body.name = "VegBody"
+	root.add_child(body)
+	var counts := {"grass": 0, "trees": 0, "pines": 0, "rocks": 0}
+	_scatter_grass(hf, rng, root, counts)
+	_scatter_blades(hf, rng, root)
+	_scatter_flowers(hf, rng, root)
+	_scatter_meadow_trees(hf, rng, root, body, counts)
+	_scatter_pine_forest(hf, rng, root, body, counts)
+	_scatter_peak(hf, rng, root, body, counts)
+	_scatter_shore(hf, rng, root, body, counts)
+	print("SCATTER v4 grass=", counts["grass"], " trees=", counts["trees"], " pines=", counts["pines"], " rocks=", counts["rocks"], " total_trees=", tree_positions.size())
 	return root
 
+# ---------------------------------------------------------------- 程序化细草叶（一根一根的草，素材包里没有，自己生成）
+const BLADE_SHADER := """
+shader_type spatial;
+render_mode cull_disabled, diffuse_lambert, specular_disabled;
+uniform float sway_amp = 0.055;
+varying float jitter;
+void vertex() {
+	jitter = INSTANCE_CUSTOM.r;
+	float w = pow(clamp(VERTEX.y / 0.55, 0.0, 1.0), 1.5);
+	vec4 wp = MODEL_MATRIX * vec4(VERTEX, 1.0);
+	float ph = wp.x * 0.33 + wp.z * 0.41;
+	float t = TIME * 1.35;
+	float sway = (sin(t + ph) + 0.5 * sin(t * 2.17 + ph * 1.3)) * sway_amp * w;
+	VERTEX.x += sway;
+	VERTEX.z += sway * 0.6;
+}
+void fragment() {
+	vec3 base = mix(vec3(0.09, 0.26, 0.06), vec3(0.14, 0.33, 0.08), jitter);
+	vec3 tip = mix(vec3(0.34, 0.57, 0.19), vec3(0.44, 0.64, 0.23), jitter);
+	ALBEDO = mix(base, tip, UV.y);
+	ROUGHNESS = 1.0;
+}
+"""
+
+var _blade_mesh: ArrayMesh
+var _blade_mat: ShaderMaterial
+
+## 一丛细草叶：7 根收尖的叶面（双面），UV.y = 高度比例（着色器做根深尖浅渐变+风摆权重）
+func _build_blade_mesh(rng: RandomNumberGenerator) -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var idx := PackedInt32Array()
+	var vi := 0
+	for b in 7:
+		var yaw := rng.randf() * TAU
+		var dir := Vector2(cos(yaw), sin(yaw))
+		var side := Vector2(-dir.y, dir.x)
+		var cx := dir.x * rng.randf_range(0.0, 0.055)
+		var cz := dir.y * rng.randf_range(0.0, 0.055)
+		var h := rng.randf_range(0.36, 0.58)
+		var w0 := 0.030
+		var bend := rng.randf_range(0.10, 0.30) * h
+		var base := Vector3(cx, 0, cz)
+		var tipc := base + Vector3(dir.x * bend, h, dir.y * bend)
+		verts.append(base + Vector3(side.x * w0, 0, side.y * w0))
+		uvs.append(Vector2(0, 0))
+		verts.append(base - Vector3(side.x * w0, 0, side.y * w0))
+		uvs.append(Vector2(1, 0))
+		verts.append(tipc + Vector3(side.x * 0.004, 0, side.y * 0.004))
+		uvs.append(Vector2(0, 1))
+		verts.append(tipc - Vector3(side.x * 0.004, 0, side.y * 0.004))
+		uvs.append(Vector2(1, 1))
+		idx.append_array([vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2])
+		vi += 4
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+func _scatter_blades(hf: HeightField, rng: RandomNumberGenerator, root: Node3D) -> void:
+	if _blade_mesh == null:
+		_blade_mesh = _build_blade_mesh(rng)
+		var sh := Shader.new()
+		sh.code = BLADE_SHADER
+		_blade_mat = ShaderMaterial.new()
+		_blade_mat.shader = sh
+	var target := 55000
+	var list: Array = []
+	var jitters: Array[float] = []
+	var guard := 0
+	while list.size() < target and guard < target * 6:
+		guard += 1
+		var x := rng.randf_range(-188.0, 188.0)
+		var z := rng.randf_range(-188.0, 188.0)
+		if not _grass_ok(hf, x, z):
+			continue
+		# 中央草甸加密、远山稀疏（性能与观感平衡）
+		var dm := Vector2(x + 15.0, z - 15.0).length()
+		if dm > 105.0 and rng.randf() > 0.42:
+			continue
+		list.append(_xf(Vector3(x, hf.height_at(x, z) - 0.02, z), rng.randf() * TAU, rng.randf_range(1.0, 1.7)))
+		jitters.append(rng.randf())
+	if list.is_empty():
+		return
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_custom_data = true
+	mm.mesh = _blade_mesh
+	mm.instance_count = list.size()
+	for i in list.size():
+		mm.set_instance_transform(i, list[i])
+		mm.set_instance_custom_data(i, Color(jitters[i], 0, 0))
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = _blade_mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.custom_aabb = AABB(Vector3(-280, -60, -280), Vector3(560, 200, 560))
+	root.add_child(mmi)
+	density_meshes.append(mm)
+	density_full.append(list.size())
+
+func _grass_ok(hf: HeightField, x: float, z: float) -> bool:
+	var h := hf.height_at(x, z)
+	if h < 0.7 or h > 40.0:
+		return false
+	if hf.slope_at(x, z) > 0.30:
+		return false
+	if hf.lake_field(x, z) > 0.03:
+		return false
+	if Vector2(x - HeightField.SPAWN_POS.x, z - HeightField.SPAWN_POS.y).length() < 5.0:
+		return false
+	return true
+
+func _scatter_grass(hf: HeightField, rng: RandomNumberGenerator, root: Node3D, counts: Dictionary) -> void:
+	var variants := ["grass-01", "grass-03", "grass-05", "grass-07", "grass-09", "grass-11", "grass-13"]
+	var per := 2400
+	for v in variants:
+		var model := _load_model(v + ".glb")
+		if model.is_empty():
+			continue
+		var list: Array = []
+		var tries := 0
+		while list.size() < per and tries < per * 4:
+			tries += 1
+			var x := rng.randf_range(-196.0, 196.0)
+			var z := rng.randf_range(-196.0, 196.0)
+			if not _grass_ok(hf, x, z):
+				continue
+			var h := hf.height_at(x, z)
+			if h > 20.0 and rng.randf() > lerpf(0.5, 0.08, (h - 20.0) / 20.0):
+				continue
+			var dh := Vector2(x - HeightField.PINE_HILL.x, z - HeightField.PINE_HILL.y).length()
+			if dh < 80.0 and rng.randf() > 0.45:
+				continue
+			var s := rng.randf_range(1.5, 2.3)
+			list.append(_xf(Vector3(x, h - 0.03, z), rng.randf() * TAU, s))
+		var node := _make_multimesh(model, list, 0.10, 1.5, false, true)
+		if node:
+			root.add_child(node)
+			counts["grass"] += list.size()
+
+func _scatter_flowers(hf: HeightField, rng: RandomNumberGenerator, root: Node3D) -> void:
+	var centers: Array[Vector2] = []
+	var guard := 0
+	while centers.size() < 120 and guard < 4000:
+		guard += 1
+		var x := rng.randf_range(-170.0, 170.0)
+		var z := rng.randf_range(-170.0, 170.0)
+		if rng.randf() < 0.6: # 花海向中央草甸集中，不再全图均摊
+			var ca := rng.randf() * TAU
+			var cr := sqrt(rng.randf()) * 85.0
+			x = -15.0 + cos(ca) * cr
+			z = 15.0 + sin(ca) * cr
+		var h := hf.height_at(x, z)
+		if h < 0.8 or h > 14.0 or hf.slope_at(x, z) > 0.20 or hf.lake_field(x, z) > 0.03:
+			continue
+		if Vector2(x - HeightField.SPAWN_POS.x, z - HeightField.SPAWN_POS.y).length() < 11.0:
+			continue
+		centers.append(Vector2(x, z))
+	var variants := ["flower-01", "flower-02", "flower-03", "flower-04"]
+	for v in variants:
+		var model := _load_model(v + ".glb")
+		if model.is_empty():
+			continue
+		var list: Array = []
+		for c in centers:
+			if rng.randf() > 0.65:
+				continue
+			var n := rng.randi_range(10, 18)
+			for i in n:
+				var a := rng.randf() * TAU
+				var r := sqrt(rng.randf()) * rng.randf_range(2.5, 6.5)
+				var x := c.x + cos(a) * r
+				var z := c.y + sin(a) * r
+				if not _grass_ok(hf, x, z):
+					continue
+				list.append(_xf(Vector3(x, hf.height_at(x, z) - 0.02, z), rng.randf() * TAU, rng.randf_range(1.1, 1.6)))
+		var node := _make_multimesh(model, list, 0.08, 1.5, false, true)
+		if node:
+			root.add_child(node)
+
+func _add_tree(body: StaticBody3D, model: Dictionary, pos: Vector3, rot_y: float, s: float, trunk_r: float, list: Array) -> void:
+	list.append(_xf(pos, rot_y, s))
+	tree_positions.append(pos)
+	var cs := CollisionShape3D.new()
+	var cyl := CylinderShape3D.new()
+	cyl.radius = trunk_r * s
+	cyl.height = 2.4 * s
+	cs.shape = cyl
+	cs.position = pos + Vector3(0, 1.2 * s, 0)
+	body.add_child(cs)
+
+func _scatter_meadow_trees(hf: HeightField, rng: RandomNumberGenerator, root: Node3D, body: StaticBody3D, counts: Dictionary) -> void:
+	var variants := ["tree-06", "tree-01", "tree-02", "tree-04", "pack-tree-02", "pack-tree-03"]
+	var spots: Array[Vector3] = []
+	var guard := 0
+	while spots.size() < 150 and guard < 6000:
+		guard += 1
+		var cx := rng.randf_range(-180.0, 180.0)
+		var cz := rng.randf_range(-180.0, 180.0)
+		var ch := hf.height_at(cx, cz)
+		if ch < 0.8 or ch > 16.0 or hf.slope_at(cx, cz) > 0.22 or hf.lake_field(cx, cz) > 0.03:
+			continue
+		if Vector2(cx - HeightField.PINE_HILL.x, cz - HeightField.PINE_HILL.y).length() < 78.0:
+			continue
+		if Vector2(cx - HeightField.SPAWN_POS.x, cz - HeightField.SPAWN_POS.y).length() < 13.0:
+			continue
+		if hf.segment_dist(cx, cz) < 13.0 and hf.segment_t(cx, cz) > 0.1 and hf.segment_t(cx, cz) < 0.97:
+			continue # 观景谷道两侧不种树，别挡出生点看湖的视线
+		var n := rng.randi_range(2, 5)
+		for i in n:
+			var a := rng.randf() * TAU
+			var r := sqrt(rng.randf()) * 7.0
+			var x := cx + cos(a) * r
+			var z := cz + sin(a) * r
+			var h := hf.height_at(x, z)
+			if h < 0.8 or hf.slope_at(x, z) > 0.25 or hf.lake_field(x, z) > 0.03:
+				continue
+			spots.append(Vector3(x, h - 0.05, z))
+	for v in variants:
+		var model := _load_model(v + ".glb")
+		if model.is_empty():
+			continue
+		var list: Array = []
+		for p in spots:
+			if rng.randf() > 0.30:
+				continue
+			_add_tree(body, model, p, rng.randf() * TAU, rng.randf_range(0.9, 1.5), 0.35, list)
+		var node := _make_multimesh(model, list, 0.05, 2.2, true)
+		if node:
+			root.add_child(node)
+			counts["trees"] += list.size()
+
+func _scatter_pine_forest(hf: HeightField, rng: RandomNumberGenerator, root: Node3D, body: StaticBody3D, counts: Dictionary) -> void:
+	var variants := ["pine-05", "pine-08", "pine-01", "pine-03", "pine-06", "pine-07", "pine-09", "pine-13"]
+	var spots: Array[Vector3] = []
+	var guard := 0
+	while spots.size() < 520 and guard < 9000:
+		guard += 1
+		var x := rng.randf_range(-190.0, 196.0)
+		var z := rng.randf_range(-196.0, 190.0)
+		var dh := Vector2(x - HeightField.PINE_HILL.x, z - HeightField.PINE_HILL.y).length()
+		if dh > 105.0:
+			continue
+		if dh > 78.0 and rng.randf() > 0.35:
+			continue
+		var h := hf.height_at(x, z)
+		if h < 0.8 or hf.slope_at(x, z) > 0.34 or hf.lake_field(x, z) > 0.03:
+			continue
+		spots.append(Vector3(x, h - 0.05, z))
+	for v in variants:
+		var model := _load_model(v + ".glb")
+		if model.is_empty():
+			continue
+		var list: Array = []
+		for p in spots:
+			if rng.randf() > 0.22:
+				continue
+			_add_tree(body, model, p, rng.randf() * TAU, rng.randf_range(1.0, 1.7), 0.30, list)
+		var node := _make_multimesh(model, list, 0.045, 2.4, true)
+		if node:
+			root.add_child(node)
+			counts["pines"] += list.size()
+	_scatter_props(hf, rng, root, ["pack-plant-01", "pack-plant-03", "plant-01", "plant-02", "plant-03", "bramble"], 130, func(x: float, z: float) -> bool:
+		return Vector2(x - HeightField.PINE_HILL.x, z - HeightField.PINE_HILL.y).length() < 95.0)
+	_scatter_logs(hf, rng, root)
+
+func _scatter_logs(hf: HeightField, rng: RandomNumberGenerator, root: Node3D) -> void:
+	for v in ["wood-log-01", "wood-log-02", "tree-trunk"]:
+		var model := _load_model(v + ".glb")
+		if model.is_empty():
+			continue
+		var list: Array = []
+		var placed := 0
+		var guard := 0
+		while placed < 16 and guard < 600:
+			guard += 1
+			var x := HeightField.PINE_HILL.x + rng.randf_range(-85.0, 85.0)
+			var z := HeightField.PINE_HILL.y + rng.randf_range(-85.0, 85.0)
+			var h := hf.height_at(x, z)
+			if h < 0.8 or hf.slope_at(x, z) > 0.3 or hf.lake_field(x, z) > 0.03:
+				continue
+			list.append(_xf(Vector3(x, h - 0.02, z), rng.randf() * TAU, rng.randf_range(1.0, 1.5)))
+			placed += 1
+		var node := _make_multimesh(model, list, 0.0, 1.0)
+		if node:
+			root.add_child(node)
+
+func _scatter_peak(hf: HeightField, rng: RandomNumberGenerator, root: Node3D, body: StaticBody3D, counts: Dictionary) -> void:
+	var snow_spots: Array[Vector3] = []
+	var guard := 0
+	while snow_spots.size() < 64 and guard < 4000:
+		guard += 1
+		var x := HeightField.PEAK_POS.x + rng.randf_range(-70.0, 70.0)
+		var z := HeightField.PEAK_POS.y + rng.randf_range(-70.0, 70.0)
+		var h := hf.height_at(x, z)
+		if h < 38.0 or hf.slope_at(x, z) > 0.38:
+			continue
+		if Vector2(x - HeightField.PEAK_POS.x, z - HeightField.PEAK_POS.y).length() < 12.0:
+			continue
+		snow_spots.append(Vector3(x, h - 0.05, z))
+	for v in ["pine-10", "pine-11", "pine-12"]:
+		var model := _load_model(v + ".glb")
+		if model.is_empty():
+			continue
+		var list: Array = []
+		for p in snow_spots:
+			if rng.randf() > 0.45:
+				continue
+			_add_tree(body, model, p, rng.randf() * TAU, rng.randf_range(0.9, 1.3), 0.30, list)
+		var node := _make_multimesh(model, list, 0.04, 2.4, true)
+		if node:
+			root.add_child(node)
+			counts["pines"] += list.size()
+	_scatter_rocks(hf, rng, root, body, counts, 110, func(x: float, z: float, h: float) -> bool:
+		return hf.slope_at(x, z) > 0.33 and h > 1.0)
+
+func _scatter_shore(hf: HeightField, rng: RandomNumberGenerator, root: Node3D, body: StaticBody3D, counts: Dictionary) -> void:
+	_scatter_props(hf, rng, root, ["plant-01", "plant-02", "plant-03", "pack-plant-02", "pack-plant-04"], 90, func(x: float, z: float) -> bool:
+		var h := hf.height_at(x, z)
+		return h > 0.45 and h < 2.0 and hf.lake_field(x, z) < 0.25)
+	_scatter_rocks(hf, rng, root, body, counts, 34, func(x: float, z: float, h: float) -> bool:
+		return h > 0.6 and h < 18.0 and hf.slope_at(x, z) < 0.3 and hf.lake_field(x, z) < 0.05)
+	for v in ["small-wood-pile", "long-wood-pile"]:
+		var model := _load_model(v + ".glb")
+		if model.is_empty():
+			continue
+		var list: Array = []
+		var anchor := Vector2(66.0, 44.0)
+		for i in 2:
+			var x := anchor.x + rng.randf_range(-9.0, 9.0)
+			var z := anchor.y + rng.randf_range(-9.0, 9.0)
+			var h := hf.height_at(x, z)
+			if h < 0.7:
+				continue
+			list.append(_xf(Vector3(x, h - 0.02, z), rng.randf() * TAU, rng.randf_range(1.0, 1.3)))
+		var node := _make_multimesh(model, list, 0.0, 1.0)
+		if node:
+			root.add_child(node)
+
+## 通用小件散布（无碰撞）：zone_fn(x,z)->bool 决定可放区域
+func _scatter_props(hf: HeightField, rng: RandomNumberGenerator, root: Node3D, variants: Array, total: int, zone_fn: Callable) -> void:
+	for v in variants:
+		var model := _load_model(v + ".glb")
+		if model.is_empty():
+			continue
+		var list: Array = []
+		var target := int(total * rng.randf_range(0.7, 1.0) / variants.size()) + 4
+		var guard := 0
+		while list.size() < target and guard < target * 30:
+			guard += 1
+			var x := rng.randf_range(-195.0, 195.0)
+			var z := rng.randf_range(-195.0, 195.0)
+			if not zone_fn.call(x, z):
+				continue
+			var h := hf.height_at(x, z)
+			if h < 0.5 or hf.slope_at(x, z) > 0.35 or hf.lake_field(x, z) > 0.05:
+				continue
+			list.append(_xf(Vector3(x, h - 0.03, z), rng.randf() * TAU, rng.randf_range(0.9, 1.5)))
+		var node := _make_multimesh(model, list, 0.07, 1.6)
+		if node:
+			root.add_child(node)
+
+func _scatter_rocks(hf: HeightField, rng: RandomNumberGenerator, root: Node3D, body: StaticBody3D, counts: Dictionary, total: int, zone_fn: Callable) -> void:
+	var variants := ["rock-01", "rock-02-2", "rock-03", "rock-04", "rock-05", "rock-06"]
+	var spots: Array[Vector3] = []
+	var guard := 0
+	while spots.size() < total and guard < total * 60:
+		guard += 1
+		var x := rng.randf_range(-196.0, 196.0)
+		var z := rng.randf_range(-196.0, 196.0)
+		var h := hf.height_at(x, z)
+		if not zone_fn.call(x, z, h):
+			continue
+		if Vector2(x - HeightField.SPAWN_POS.x, z - HeightField.SPAWN_POS.y).length() < 8.0:
+			continue
+		spots.append(Vector3(x, h, z))
+	for v in variants:
+		var model := _load_model(v + ".glb")
+		if model.is_empty():
+			continue
+		var list: Array = []
+		for p in spots:
+			if rng.randf() > 0.24:
+				continue
+			var s := rng.randf_range(1.0, 2.6)
+			list.append(_xf(p + Vector3(0, -0.15 * s, 0), rng.randf() * TAU, s))
+			var cs := CollisionShape3D.new()
+			var sph := SphereShape3D.new()
+			sph.radius = 0.75 * s
+			cs.shape = sph
+			cs.position = p + Vector3(0, 0.45 * s, 0)
+			body.add_child(cs)
+		var node := _make_multimesh(model, list, 0.0, 1.0)
+		if node:
+			root.add_child(node)
+			counts["rocks"] += list.size()
 
 # ---------------------------------------------------------------- 云
-func _make_cloud_texture(seed_v: int) -> ImageTexture:
-	var w := 256
-	var h := 128
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_v
-	var blobs: Array = []
-	for i in 16:
-		blobs.append([rng.randf_range(36.0, 220.0), rng.randf_range(44.0, 84.0), rng.randf_range(15.0, 40.0), rng.randf_range(0.4, 0.9)])
-	for y in h:
-		for x in w:
-			var a := 0.0
-			for b in blobs:
-				var dx: float = (float(x) - float(b[0])) / float(b[2])
-				var dy: float = (float(y) - float(b[1])) / (float(b[2]) * 0.52)
-				a += float(b[3]) * exp(-(dx * dx + dy * dy) * 2.2)
-			a = clampf(a, 0.0, 1.0)
-			a = smoothstep(0.22, 1.0, a) * 0.55
-			img.set_pixel(x, y, Color(1.0, 0.94, 0.86, a))
-	return ImageTexture.create_from_image(img)
-
 func build_clouds(rng: RandomNumberGenerator) -> Node3D:
 	var root := Node3D.new()
 	root.name = "Clouds"
-	var texs: Array[ImageTexture] = [_make_cloud_texture(101), _make_cloud_texture(202), _make_cloud_texture(303)]
-	for i in 14:
-		var sp := Sprite3D.new()
-		sp.texture = texs[i % texs.size()]
-		sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		sp.shaded = false
-		sp.double_sided = true
-		sp.modulate = Color(1.0, 0.92, 0.82, rng.randf_range(0.45, 0.65))
-		var width := rng.randf_range(70.0, 130.0)
-		sp.pixel_size = width / 256.0
-		var ang := rng.randf() * TAU
-		var rad := rng.randf_range(60.0, 300.0)
-		sp.position = Vector3(cos(ang) * rad, rng.randf_range(58.0, 100.0), sin(ang) * rad)
-		sp.set_meta("drift", rng.randf_range(0.5, 1.1))
-		root.add_child(sp)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1.0, 0.98, 0.95, 0.82)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	for i in 9:
+		var cloud := Node3D.new()
+		var puffs := rng.randi_range(3, 5)
+		for p in puffs:
+			var mi := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = rng.randf_range(6.0, 11.0)
+			sm.height = sm.radius * 2.0
+			sm.radial_segments = 12
+			sm.rings = 6
+			mi.mesh = sm
+			mi.material_override = mat
+			mi.position = Vector3(p * rng.randf_range(5.0, 8.0), rng.randf_range(-1.0, 1.0), rng.randf_range(-4.0, 4.0))
+			mi.scale.y = 0.38
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			cloud.add_child(mi)
+		cloud.position = Vector3(rng.randf_range(-320.0, 320.0), rng.randf_range(78.0, 105.0), rng.randf_range(-320.0, 320.0))
+		cloud.set_meta("drift", rng.randf_range(0.5, 1.1))
+		root.add_child(cloud)
 	return root

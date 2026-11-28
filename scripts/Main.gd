@@ -9,7 +9,9 @@ var _clouds: Node3D
 var _player: Player
 var _hands: Hands
 var _hud: HUD
-var _boss: Boss
+var _wb: WorldBuilder
+var _sun: DirectionalLight3D
+var _quality := 1 ## 画质档：0 流畅 / 1 均衡 / 2 精美（存 user://cloudvalley_settings.json）
 var _started := false
 var _base_yaw := 0.0
 var _base_pitch := 0.0
@@ -17,15 +19,8 @@ var _sway_t := 0.0
 var _shot_kind := ""
 var _shot_path := ""
 var _validate := false
+var _garden_test := false
 var _spawn_pos := Vector3.ZERO
-# 玩家状态（血量/减速/震屏/复活）
-var _player_hp := 100
-var _slow_factor := 1.0
-var _slow_until := 0.0
-var _vignette_on := false
-var _shake_t := 0.0
-var _shake_amp := 0.0
-var _respawning := false
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
@@ -36,15 +31,25 @@ func _ready() -> void:
 				_shot_path = parts[1]
 		elif a == "--validate":
 			_validate = true
+		elif a == "--garden-test":
+			_garden_test = true
 	_hf = HeightField.new()
+	var full_shot := _shot_kind.begins_with("full-")
+	if full_shot:
+		_shot_kind = _shot_kind.trim_prefix("full-")
+	if _shot_kind != "" and not full_shot:
+		WorldBuilder.lite_mode = true # 截图快速模式（full- 前缀的截图除外，要验真实光影）
 	_build_environment()
 	_build_sun()
 	var wb := WorldBuilder.new()
+	_wb = wb
 	add_child(wb.build_terrain(_hf))
 	add_child(wb.build_water())
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261128
 	add_child(wb.scatter(_hf, rng))
+	_load_quality()
+	_apply_quality()
 	_clouds = wb.build_clouds(rng)
 	add_child(_clouds)
 	if _shot_kind.begins_with("test-"):
@@ -53,7 +58,7 @@ func _ready() -> void:
 	if _validate:
 		_run_validate(wb)
 		return
-	if _shot_kind == "vista" or _shot_kind == "lake" or _shot_kind == "forest":
+	if _shot_kind in ["vista", "lake", "forest", "meadow", "pine", "peak"]:
 		_run_shot(wb)
 		return
 	_start_wind()
@@ -72,41 +77,14 @@ func _ready() -> void:
 	if _shot_kind.begins_with("hands-"):
 		_run_hands_shot()
 		return
-	if _shot_kind.begins_with("gun-"):
-		_run_gun_shot()
-		return
-	if _shot_kind.begins_with("boss-"):
-		_run_boss_shot()
-		return
+
 	var hud := HUD.new()
 	_hud = hud
 	hud.player = player
 	add_child(hud)
 	hud.game_started.connect(func() -> void: _started = true)
-	# 枪械系统：随机点位放枪，拾取/开火/换弹/检视走 HUD 按钮
-	var gun := Gun.new()
-	add_child(gun)
-	gun.setup(_hf, player, _hands, hud, rng)
-	# 湖怪 Boss：沉在湖心，拾取枪完成时出场
-	var boss := Boss.new()
-	add_child(boss)
-	boss.setup(_hf, player)
-	_boss = boss
-	gun.set_boss_body(boss.body)
-	gun.pickup_completed.connect(boss.trigger_rise)
-	gun.boss_hit.connect(boss.take_hit)
-	boss.hp_changed.connect(func(c: int, _m: int) -> void: hud.set_boss_hp(c))
-	boss.appeared.connect(func() -> void:
-		hud.show_boss_bar(Boss.MAX_HP)
-		hud.show_hint("湖怪出现了！", 2.0))
-	boss.died.connect(func() -> void:
-		hud.hide_boss_bar()
-		hud.show_hint("你击败了湖怪！", 3.0))
-	boss.damage_player.connect(_on_player_damage)
-	boss.slow_player.connect(_on_player_slow)
-	boss.shake.connect(func(a: float) -> void:
-		_shake_amp = a
-		_shake_t = 1.0)
+	hud.quality_selected.connect(_on_quality_selected)
+	hud.set_quality(_quality)
 	if _shot_kind == "ui":
 		_run_ui_shot()
 
@@ -125,65 +103,51 @@ func _process(delta: float) -> void:
 			if sp.position.x > 360.0:
 				sp.position.x = -360.0
 	# 开屏未开始：相机极缓慢环视（幅度 ±2.6°，周期约 1 分钟），营造活感
-	if not _started and _player and not _shot_kind.begins_with("hands-") and not _shot_kind.begins_with("gun-") and not _shot_kind.begins_with("boss-"):
+	if not _started and _player and not _shot_kind.begins_with("hands-"):
 		_sway_t += delta
 		_player.yaw = _base_yaw + sin(_sway_t * 0.11) * 0.045
 		_player.pitch = _base_pitch + sin(_sway_t * 0.083 + 1.2) * 0.014
 		_player._apply_look()
-	# 减速效果（Boss 笑声）与震屏
-	if _player:
-		var now := Time.get_ticks_msec() / 1000.0
-		var slowed := now < _slow_until
-		_player.speed_scale = _slow_factor if slowed else 1.0
-		if slowed != _vignette_on:
-			_vignette_on = slowed
-			if _hud:
-				_hud.set_vignette(slowed)
-		if _shake_t > 0.0:
-			_shake_t = maxf(_shake_t - delta * 1.6, 0.0)
-			var amp := _shake_amp * _shake_t * 0.055
-			_player.camera.h_offset = randf_range(-amp, amp)
-			_player.camera.v_offset = randf_range(-amp, amp)
-		elif _player.camera.h_offset != 0.0:
-			_player.camera.h_offset = 0.0
-			_player.camera.v_offset = 0.0
 
-# ---------------------------------------------------------------- 玩家受伤/减速/复活
-func _on_player_damage(amount: int) -> void:
-	if _respawning or _player_hp <= 0:
+# ---------------------------------------------------------------- 画质设置（三档：流畅/均衡/精美）
+const _SETTINGS_PATH := "user://cloudvalley_settings.json"
+
+func _load_quality() -> void:
+	if not FileAccess.file_exists(_SETTINGS_PATH):
 		return
-	_player_hp -= amount
-	if _hud:
-		_hud.set_player_hp(_player_hp)
-		_hud.flash_red()
-	_shake_amp = 0.6
-	_shake_t = 1.0
-	if _player_hp <= 0:
-		_respawn()
+	var f := FileAccess.open(_SETTINGS_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	if parsed is Dictionary and parsed.has("quality"):
+		_quality = clampi(int(parsed["quality"]), 0, 2)
 
-func _on_player_slow(factor: float, duration: float) -> void:
-	_slow_factor = factor
-	_slow_until = Time.get_ticks_msec() / 1000.0 + duration
-	if _hud:
-		_hud.show_hint("被笑声震住了！移动减速", 2.2)
+func _save_quality() -> void:
+	var f := FileAccess.open(_SETTINGS_PATH, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify({"quality": _quality}))
 
-func _respawn() -> void:
-	_respawning = true
+func _apply_quality() -> void:
+	var vp := get_viewport()
+	vp.scaling_3d_scale = [0.7, 0.85, 1.0][_quality]
+	vp.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][_quality]
+	if _sun:
+		_sun.directional_shadow_max_distance = [120.0, 170.0, 220.0][_quality]
+	if _wb:
+		var frac: float = [0.45, 0.7, 1.0][_quality]
+		for i in _wb.density_meshes.size():
+			_wb.density_meshes[i].visible_instance_count = maxi(1, int(_wb.density_full[i] * frac)) # 只能改可见数：改 instance_count 会清掉实例变换
+		var sh := GeometryInstance3D.SHADOW_CASTING_SETTING_ON if _quality > 0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for n in _wb.shadow_nodes:
+			n.cast_shadow = sh
+
+func _on_quality_selected(level: int) -> void:
+	_quality = clampi(level, 0, 2)
+	_apply_quality()
+	_save_quality()
 	if _hud:
-		_hud.fade_black(1.0, 0.6)
-	await get_tree().create_timer(0.75).timeout
-	_player.global_position = _spawn_pos
-	_player.velocity = Vector3.ZERO
-	_player.yaw = _base_yaw
-	_player.pitch = _base_pitch
-	_player._apply_look()
-	_player_hp = 100
-	if _hud:
-		_hud.set_player_hp(100)
-		_hud.fade_black(0.0, 0.6)
-	if _boss and _boss.is_active():
-		_boss.reset_hp()
-	_respawning = false
+		_hud.set_quality(_quality)
 
 # ---------------------------------------------------------------- 环境与光
 func _build_environment() -> void:
@@ -191,51 +155,52 @@ func _build_environment() -> void:
 	var env := Environment.new()
 	var sky := Sky.new()
 	var mat := ProceduralSkyMaterial.new()
-	mat.sky_top_color = Color(0.10, 0.22, 0.48)
-	mat.sky_horizon_color = Color(0.98, 0.52, 0.26)
+	mat.sky_top_color = Color(0.22, 0.47, 0.83)
+	mat.sky_horizon_color = Color(0.82, 0.90, 0.97)
 	mat.sky_curve = 0.11
-	mat.ground_bottom_color = Color(0.13, 0.11, 0.10)
-	mat.ground_horizon_color = Color(0.72, 0.42, 0.28)
+	mat.ground_bottom_color = Color(0.35, 0.38, 0.33)
+	mat.ground_horizon_color = Color(0.75, 0.82, 0.85)
 	mat.ground_curve = 0.08
-	mat.sun_angle_max = 25.0
+	mat.sun_angle_max = 30.0
 	mat.sun_curve = 0.06
 	sky.sky_material = mat
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_BG
-	env.ambient_light_energy = 0.95
+	env.ambient_light_energy = 0.75
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.05
-	env.glow_enabled = true
-	env.glow_intensity = 0.55
-	env.glow_strength = 0.9
-	env.glow_bloom = 0.08
+	env.tonemap_exposure = 1.0
+	env.glow_enabled = not WorldBuilder.lite_mode
+	env.glow_intensity = 0.3
+	env.glow_strength = 0.6
+	env.glow_bloom = 0.04
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_DEPTH
-	env.fog_light_color = Color(0.58, 0.60, 0.68)
-	env.fog_light_energy = 0.45
-	env.fog_depth_begin = 130.0
-	env.fog_depth_end = 420.0
+	env.fog_light_color = Color(0.74, 0.83, 0.92)
+	env.fog_light_energy = 0.6
+	env.fog_depth_begin = 150.0
+	env.fog_depth_end = 460.0
 	we.environment = env
 	add_child(we)
 
 func _build_sun() -> void:
 	var sun := DirectionalLight3D.new()
-	sun.light_color = Color(1.0, 0.62, 0.38)
+	sun.light_color = Color(1.0, 0.96, 0.88)
 	sun.light_energy = 1.35
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_max_distance = 170.0
 	sun.shadow_bias = 0.06
 	sun.shadow_normal_bias = 1.8
-	sun.rotation_degrees = Vector3(-13, 48, 0)
+	sun.rotation_degrees = Vector3(-52, 48, 0)
 	add_child(sun)
+	_sun = sun
 	# 冷色补光（无阴影、低强度）：给背光面/阴影区留一点天空蓝细节，避免死黑
 	var fill := DirectionalLight3D.new()
-	fill.light_color = Color(0.55, 0.65, 0.85)
-	fill.light_energy = 0.3
+	fill.light_color = Color(0.60, 0.70, 0.90)
+	fill.light_energy = 0.35
 	fill.shadow_enabled = false
 	fill.rotation_degrees = Vector3(-38, -125, 0)
 	add_child(fill)
@@ -304,6 +269,22 @@ func _run_shot(wb: WorldBuilder) -> void:
 			var pos := stand + Vector3(0, EYE, 0)
 			cam.look_at_from_position(pos, Vector3(lake.x, stand.y + 1.0, lake.z), Vector3.UP)
 			print("FOREST_SPOT ", stand, " neighbors=", best_count)
+		"meadow":
+			var mp := Vector3(-20.0, 0, 16.0)
+			mp.y = _hf.height_at(mp.x, mp.z) + EYE
+			cam.look_at_from_position(mp, Vector3(lake.x, 2.0, lake.z), Vector3.UP)
+		"pine":
+			var pp := Vector3(96.0, 0, -70.0)
+			pp.y = _hf.height_at(pp.x, pp.z) + EYE
+			cam.look_at_from_position(pp, Vector3(150.0, pp.y + 1.0, -120.0), Vector3.UP)
+		"peak":
+			var pdir := (Vector2(lake.x, lake.z) - HeightField.PEAK_POS).normalized()
+			var kx := HeightField.PEAK_POS.x + pdir.x * 15.0
+			var kz := HeightField.PEAK_POS.y + pdir.y * 15.0
+			var kp := Vector3(kx, _hf.height_at(kx, kz) + EYE + 1.5, kz)
+			cam.look_at_from_position(kp, Vector3(lake.x, 2.0, lake.z), Vector3.UP)
+			if _clouds:
+				_clouds.visible = false # 主峰视角：头顶正好有朵云会挡镜头，截图时临时隐去（云是流动天气）
 	await get_tree().create_timer(2.5).timeout
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
@@ -366,114 +347,13 @@ func _run_hands_shot() -> void:
 	get_tree().quit()
 
 # UI 验证截图：正常开局（玩家+HUD+标题）下截一帧
-## 截图用 HUD：跳过开屏、持枪模式（验准星/弹药显示）
+## 截图用 HUD：跳过开屏
 func _make_shot_hud() -> void:
 	var hud := HUD.new()
 	_hud = hud
 	hud.player = _player
 	add_child(hud)
 	hud.debug_skip_splash()
-	hud.set_gun_mode(2)
-	hud.set_ammo(12)
-
-func _run_boss_shot() -> void:
-	var boss := Boss.new()
-	add_child(boss)
-	boss.setup(_hf, _player)
-	_boss = boss
-	var lake := Vector3(HeightField.LAKE_CENTER.x, 0, HeightField.LAKE_CENTER.y)
-	var wait := 2.2
-	if _shot_kind == "boss-portrait":
-		_hands.set_overlay_visible(false) # 特写要干净：关掉第一人称手部覆盖层
-		var gp := Vector3(HeightField.SPAWN_POS.x + 7.0, 0, HeightField.SPAWN_POS.y + 5.0)
-		gp.y = _hf.height_at(gp.x, gp.z)
-		boss.debug_place_on_land(gp)
-		var face_dir := (Vector3(HeightField.SPAWN_POS.x, 0, HeightField.SPAWN_POS.y) - Vector3(gp.x, 0, gp.z)).normalized()
-		var cam := Camera3D.new()
-		cam.fov = 42.0
-		add_child(cam)
-		cam.position = gp + face_dir * 8.0 + Vector3(0, 3.0, 0)
-		cam.look_at(gp + Vector3(0, 2.65, 0), Vector3.UP)
-		cam.current = true
-	else:
-		# 玩家悬在湖面近处看湖心（截图机位：关物理防下沉）
-		var to_spawn := (Vector3(HeightField.SPAWN_POS.x, 0, HeightField.SPAWN_POS.y) - lake).normalized()
-		var pp := lake + to_spawn * 15.0
-		pp.y = 0.5
-		_player.setup(pp, lake + Vector3(0, 0.8, 0))
-		_player.set_physics_process(false)
-		match _shot_kind:
-			"boss-rise":
-				boss.debug_start_rise()
-				wait = 0.55
-			"boss-idle":
-				boss.debug_set_active()
-			"boss-laugh":
-				boss.debug_force_laugh()
-				wait = 0.5
-			"boss-throw":
-				boss.debug_force_throw()
-			"boss-hit":
-				boss.debug_set_active()
-				boss.debug_set_hp(31)
-				var gun := Gun.new()
-				add_child(gun)
-				var rng := RandomNumberGenerator.new()
-				rng.seed = 20261128
-				gun.setup(_hf, _player, _hands, null, rng)
-				_hands.debug_hold_live()
-				gun.debug_give()
-				_make_shot_hud()
-				_hud.show_boss_bar(Boss.MAX_HP)
-				_hud.set_boss_hp(31)
-				_hud.set_player_hp(80)
-				_hud.set_ammo(9)
-	await get_tree().create_timer(wait).timeout
-	var img := get_viewport().get_texture().get_image()
-	img.save_png(_shot_path)
-	print("SHOT_SAVED ", _shot_path)
-	get_tree().quit()
-
-func _run_gun_shot() -> void:
-	var gun := Gun.new()
-	add_child(gun)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 20261128
-	gun.setup(_hf, _player, _hands, null, rng)
-	match _shot_kind:
-		"gun-ground":
-			var spot2 := Vector2(-5.4, 4.6) # 湖畔点位
-			gun.debug_place_near(Vector3(spot2.x, 0, spot2.y))
-			var cam := Camera3D.new()
-			cam.fov = 55.0
-			add_child(cam)
-			var gp := Vector3(spot2.x, _hf.height_at(spot2.x, spot2.y), spot2.y)
-			cam.position = gp + Vector3(2.4, 1.35, 2.4)
-			cam.look_at(gp + Vector3(0, 0.65, 0), Vector3.UP)
-			cam.current = true
-		"gun-pickup":
-			var dir := Vector3(HeightField.LAKE_CENTER.x, 0, HeightField.LAKE_CENTER.y) - _player.global_position
-			dir.y = 0
-			dir = dir.normalized()
-			gun.debug_place_near(_player.global_position + dir * 2.0)
-			_hands.debug_hold_blend(0.45)
-			gun.debug_pickup_at(0.45)
-		"gun-hold":
-			_hands.debug_hold_live()
-			gun.debug_give()
-			_make_shot_hud()
-		"gun-reload", "gun-inspect":
-			_hands.debug_hold()
-			gun.debug_give()
-			_make_shot_hud()
-			await get_tree().process_frame
-			await get_tree().process_frame
-			gun.debug_action_visual("reload" if _shot_kind == "gun-reload" else "inspect", 0.30)
-	await get_tree().create_timer(2.2).timeout
-	var img := get_viewport().get_texture().get_image()
-	img.save_png(_shot_path)
-	print("SHOT_SAVED ", _shot_path)
-	get_tree().quit()
 
 func _run_ui_shot() -> void:
 	await get_tree().create_timer(2.2).timeout
