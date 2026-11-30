@@ -1,0 +1,41 @@
+workflows:
+  ios-unsigned:
+    name: iOS Unsigned IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Download and reassemble Xcode project
+        script: |
+          set -e
+          mkdir -p dl
+          curl -fL -o dl/chunk-00 "https://muse.ai/files/1415469784987699/1464653688538550/l0t0v24j0t3v06xpef6a2nau/chunk-00"
+          curl -fL -o dl/chunk-01 "https://muse.ai/files/1415469784987699/1334731018778696/80t0fvnr6dyces0tgiaic2lj/chunk-01"
+          curl -fL -o dl/chunk-02 "https://muse.ai/files/1415469784987699/1470321081929564/dqz12pz8acj8pkstyg60l2vg/chunk-02"
+          curl -fL -o dl/chunk-03 "https://muse.ai/files/1415469784987699/1154152550350578/odasc9bv3g370yjtzyejvbis/chunk-03"
+          curl -fL -o dl/chunk-04 "https://muse.ai/files/1415469784987699/2077401662967285/5jh46og5h5fjj20wuksdyjex/chunk-04"
+          curl -fL -o dl/chunk-05 "https://muse.ai/files/1415469784987699/1191435853835413/saq7jissgq138kba0fvu0w0g/chunk-05"
+          curl -fL -o dl/chunk-06 "https://muse.ai/files/1415469784987699/1502179931801423/c0b6qf24nbi16j0zap6vun5r/chunk-06"
+          curl -fL -o dl/chunk-07 "https://muse.ai/files/1415469784987699/1488346686578326/cz06mj0pqlp919c5s10o8ho8/chunk-07"
+          curl -fL -o dl/chunk-08 "https://muse.ai/files/1415469784987699/1479912450748757/l8kbo1ag1d9qavxzzlg5pbw9/chunk-08"
+          curl -fL -o dl/chunk-09 "https://muse.ai/files/1415469784987699/3046204365716913/7wqlqsjnq9hnzw4kuhlpm0ew/chunk-09"
+          cat dl/chunk-00 dl/chunk-01 dl/chunk-02 dl/chunk-03 dl/chunk-04 dl/chunk-05 dl/chunk-06 dl/chunk-07 dl/chunk-08 dl/chunk-09 > CloudValleyXcode.zip
+          [ "$(md5 -q CloudValleyXcode.zip)" = "b1d66d7c6d9011525c2b64223abdbcc1" ] || { echo "MD5 MISMATCH"; exit 1; }
+          unzip -q CloudValleyXcode.zip
+          ls iOS
+      - name: Build unsigned archive
+        script: |
+          set -e
+          cd iOS
+          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release -archivePath "$CM_BUILD_DIR/build/CloudValley.xcarchive" archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -destination "generic/platform=iOS"
+      - name: Package IPA
+        script: |
+          set -e
+          mkdir -p "$CM_BUILD_DIR/build/Payload"
+          cp -R "$CM_BUILD_DIR/build/CloudValley.xcarchive/Products/Applications/"*.app "$CM_BUILD_DIR/build/Payload/"
+          cd "$CM_BUILD_DIR/build"
+          zip -qry CloudValley.ipa Payload
+          ls -la CloudValley.ipa
+    artifacts:
+      - build/CloudValley.ipa
