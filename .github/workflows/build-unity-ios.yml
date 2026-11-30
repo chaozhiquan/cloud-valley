@@ -12,7 +12,7 @@ jobs:
           gh release download unity-ios-20261129 --repo ${{ github.repository }} --pattern "chunk-*" --dir dl
           ls -la dl
           cat dl/chunk-* > CloudValleyXcode.zip
-          echo "54ccc1b9567840fb69cb900df1e2cc8e  CloudValleyXcode.zip" | md5sum -c -
+          echo "b5d9ff1e45793e1b95ce3425e39399cf  CloudValleyXcode.zip" | md5sum -c -
       - name: Unzip
         run: |
           mkdir -p work
