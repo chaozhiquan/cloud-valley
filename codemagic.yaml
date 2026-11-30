@@ -10,19 +10,19 @@ workflows:
         script: |
           set -e
           mkdir -p dl
-          curl -fL -o dl/chunk-00 "https://muse.ai/files/1415469784987699/1137216009197743/np6ky83zytum12m7kzykgm2z/chunk-00"
-          curl -fL -o dl/chunk-01 "https://muse.ai/files/1415469784987699/1491146796288451/wncfddeca1kacm839zg4zcja/chunk-01"
-          curl -fL -o dl/chunk-02 "https://muse.ai/files/1415469784987699/1708679074219007/d6ppl7f2y0w0awhmuxwcq7t8/chunk-02"
-          curl -fL -o dl/chunk-03 "https://muse.ai/files/1415469784987699/1179272051275077/ow7iks895odfea4v64m6yj25/chunk-03"
-          curl -fL -o dl/chunk-04 "https://muse.ai/files/1415469784987699/1809841746953430/yv7uo1wigr6ja8xjt6r77abz/chunk-04"
-          curl -fL -o dl/chunk-05 "https://muse.ai/files/1415469784987699/1968589897481491/s05qivh3tznn0dq819i0y5g5/chunk-05"
-          curl -fL -o dl/chunk-06 "https://muse.ai/files/1415469784987699/1459506616312274/i6i1n9qz3qvl3cnjfak19lbo/chunk-06"
-          curl -fL -o dl/chunk-07 "https://muse.ai/files/1415469784987699/1493874279387218/4ycdnxquxwi07w27cvvess17/chunk-07"
-          curl -fL -o dl/chunk-08 "https://muse.ai/files/1415469784987699/1592217966270133/3rixtuezzkxfkjgnaq3x8wiu/chunk-08"
-          curl -fL -o dl/chunk-09 "https://muse.ai/files/1415469784987699/1462950838691057/0a6ynxilvho7bygm6i69n0g9/chunk-09"
-          curl -fL -o dl/chunk-10 "https://muse.ai/files/1415469784987699/2028141981478011/kd0c4cheqs2w98y6oyddxpxx/chunk-10"
+          curl -fL -o dl/chunk-00 "https://muse.ai/files/1415469784987699/2040020493352590/3wzyi3hildmilvqd7lvrskb7/chunk-00"
+          curl -fL -o dl/chunk-01 "https://muse.ai/files/1415469784987699/1687589146155843/3notlile7zoi64gau2itfawn/chunk-01"
+          curl -fL -o dl/chunk-02 "https://muse.ai/files/1415469784987699/1908081790325703/gll6s5zp550qarjz7clu2my6/chunk-02"
+          curl -fL -o dl/chunk-03 "https://muse.ai/files/1415469784987699/2398674990951161/t32ktgjrxyd5qgdi198qhq3v/chunk-03"
+          curl -fL -o dl/chunk-04 "https://muse.ai/files/1415469784987699/1690565892651239/ilfh9bqpxcl48o1k0rny7m9v/chunk-04"
+          curl -fL -o dl/chunk-05 "https://muse.ai/files/1415469784987699/1697592342099421/n6mjwgw0dmx3gdlsbyz27qtj/chunk-05"
+          curl -fL -o dl/chunk-06 "https://muse.ai/files/1415469784987699/1873160427210751/xj784xwoqua4phl4wvgzhuj2/chunk-06"
+          curl -fL -o dl/chunk-07 "https://muse.ai/files/1415469784987699/2557645894744731/800genvt2934160qbzegwbmd/chunk-07"
+          curl -fL -o dl/chunk-08 "https://muse.ai/files/1415469784987699/1150976757896228/hqdlw0nap2mtrfam4ash8el9/chunk-08"
+          curl -fL -o dl/chunk-09 "https://muse.ai/files/1415469784987699/1821996672279399/u1r1g8v15wkadfq2xfka1agn/chunk-09"
+          curl -fL -o dl/chunk-10 "https://muse.ai/files/1415469784987699/2038782520121522/dtaozmn1lz6utrrg34r21umc/chunk-10"
           cat dl/chunk-00 dl/chunk-01 dl/chunk-02 dl/chunk-03 dl/chunk-04 dl/chunk-05 dl/chunk-06 dl/chunk-07 dl/chunk-08 dl/chunk-09 dl/chunk-10 > CloudValleyXcode.zip
-          [ "$(md5 -q CloudValleyXcode.zip)" = "127c8c6db9909bfa802453925c26ca36" ] || { echo "MD5 MISMATCH"; exit 1; }
+          [ "$(md5 -q CloudValleyXcode.zip)" = "2eac264d79999cf410321aa0d7026faa" ] || { echo "MD5 MISMATCH"; exit 1; }
           unzip -q CloudValleyXcode.zip
           ls iOS
       - name: Build unsigned archive
