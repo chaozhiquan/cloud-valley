@@ -9,10 +9,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download unity-ios-20261207-v1 --repo ${{ github.repository }} --pattern "chunk-*" --dir dl
+          gh release download unity-ios-20261207-v2 --repo ${{ github.repository }} --pattern "chunk-*" --dir dl
           ls -la dl
           cat dl/chunk-* > CloudValleyXcode.zip
-          echo "e8256475e942c3e8ca4f226905410dee  CloudValleyXcode.zip" | md5sum -c -
+          echo "2af616dfec1477d8a98223ddc82dce7f  CloudValleyXcode.zip" | md5sum -c -
       - name: Unzip
         run: |
           mkdir -p work
