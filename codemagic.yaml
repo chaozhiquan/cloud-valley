@@ -1,6 +1,6 @@
 workflows:
   ios-unsigned:
-    name: iOS Unsigned IPA
+    name: iOS Unsigned IPA (YunqiValley M1)
     max_build_duration: 60
     instance_type: mac_mini_m2
     environment:
@@ -10,35 +10,25 @@ workflows:
         script: |
           set -e
           mkdir -p dl
-          curl -fL -o dl/chunk-00 "https://muse.ai/files/1415469784987699/1195692689787835/ildojvk0keblkccw15jm6198/chunk-00"
-          curl -fL -o dl/chunk-01 "https://muse.ai/files/1415469784987699/1685863353243037/z76fk7fu3d5rt39uf0okbxgd/chunk-01"
-          curl -fL -o dl/chunk-02 "https://muse.ai/files/1415469784987699/1477063457709306/t6m4ip8oi0qgh2who3d4jaex/chunk-02"
-          curl -fL -o dl/chunk-03 "https://muse.ai/files/1415469784987699/1528843879060065/6uf6ejun1vn9c8hzd6r38dgv/chunk-03"
-          curl -fL -o dl/chunk-04 "https://muse.ai/files/1415469784987699/1485492750357908/07i54n1fk2zhjk36yry7b98y/chunk-04"
-          curl -fL -o dl/chunk-05 "https://muse.ai/files/1415469784987699/2688446824949037/ihxny0bhnld75ov81nuc4zp6/chunk-05"
-          curl -fL -o dl/chunk-06 "https://muse.ai/files/1415469784987699/1171468862071999/rz8xqbaqh7hea7i3qg4g3otn/chunk-06"
-          curl -fL -o dl/chunk-07 "https://muse.ai/files/1415469784987699/1594795396015541/qo3ausqgtbrckr8gru0g235i/chunk-07"
-          curl -fL -o dl/chunk-08 "https://muse.ai/files/1415469784987699/3055305131480567/ytwitvvg04n9xf3onx3zw4m9/chunk-08"
-          curl -fL -o dl/chunk-09 "https://muse.ai/files/1415469784987699/2116544165673869/effwtevnty6ozj9evbi4yj75/chunk-09"
-          curl -fL -o dl/chunk-10 "https://muse.ai/files/1415469784987699/1027361607090147/975tlkf760sohk5pbey3gjcz/chunk-10"
-          curl -fL -o dl/chunk-11 "https://muse.ai/files/1415469784987699/2072419500293543/6fulgugp7k3l9p0e3m7b4k7b/chunk-11"
-          curl -fL -o dl/chunk-12 "https://muse.ai/files/1415469784987699/1817687496150744/xyu3wvwdn0pj5n7duewczb5u/chunk-12"
-          cat dl/chunk-00 dl/chunk-01 dl/chunk-02 dl/chunk-03 dl/chunk-04 dl/chunk-05 dl/chunk-06 dl/chunk-07 dl/chunk-08 dl/chunk-09 dl/chunk-10 dl/chunk-11 dl/chunk-12 > CloudValleyXcode.zip
-          [ "$(md5 -q CloudValleyXcode.zip)" = "94f9223a567e547010977d3d148c4463" ] || { echo "MD5 MISMATCH"; exit 1; }
-          unzip -q CloudValleyXcode.zip
+          for c in chunk-aa chunk-ab chunk-ac chunk-ad chunk-ae chunk-af chunk-ag chunk-ah; do
+            curl -fL -o dl/$c "https://github.com/chaozhiquan/cloud-valley/releases/download/unity-ios-20261211-m1/$c"
+          done
+          cat dl/chunk-aa dl/chunk-ab dl/chunk-ac dl/chunk-ad dl/chunk-ae dl/chunk-af dl/chunk-ag dl/chunk-ah > YunqiValleyXcode.zip
+          [ "$(md5 -q YunqiValleyXcode.zip)" = "89a2852c7a77d135810aada8bc0c176c" ] || { echo "MD5 MISMATCH"; exit 1; }
+          unzip -q YunqiValleyXcode.zip
           ls iOS
       - name: Build unsigned archive
         script: |
           set -e
           cd iOS
-          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release -archivePath "$CM_BUILD_DIR/build/CloudValley.xcarchive" archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -destination "generic/platform=iOS"
+          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release -archivePath "$CM_BUILD_DIR/build/YunqiValley.xcarchive" archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -destination "generic/platform=iOS"
       - name: Package IPA
         script: |
           set -e
           mkdir -p "$CM_BUILD_DIR/build/Payload"
-          cp -R "$CM_BUILD_DIR/build/CloudValley.xcarchive/Products/Applications/"*.app "$CM_BUILD_DIR/build/Payload/"
+          cp -R "$CM_BUILD_DIR/build/YunqiValley.xcarchive/Products/Applications/"*.app "$CM_BUILD_DIR/build/Payload/"
           cd "$CM_BUILD_DIR/build"
-          zip -qry CloudValley.ipa Payload
-          ls -la CloudValley.ipa
+          zip -qry YunqiValley-M1.ipa Payload
+          ls -la YunqiValley-M1.ipa
     artifacts:
-      - build/CloudValley.ipa
+      - build/YunqiValley-M1.ipa
