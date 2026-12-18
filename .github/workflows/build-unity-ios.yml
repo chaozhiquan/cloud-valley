@@ -9,14 +9,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download unity-ios-20261211-m1 --repo ${{ github.repository }} --pattern "chunk-*" --dir dl
+          gh release download tianyatown-20261218 --repo ${{ github.repository }} --pattern "chunk-*" --dir dl
           ls -la dl
-          cat dl/chunk-* > CloudValleyXcode.zip
-          echo "89a2852c7a77d135810aada8bc0c176c  CloudValleyXcode.zip" | md5sum -c -
+          cat dl/chunk-* > TianyaTownXcode.zip
+          echo "22e15c8cf552b8f4c5f056077e79e1a0  TianyaTownXcode.zip" | md5sum -c -
       - name: Unzip
         run: |
           mkdir -p work
-          unzip -q CloudValleyXcode.zip -d work
+          unzip -q TianyaTownXcode.zip -d work
           ls work/iOS
       - name: Build with xcodebuild (unsigned)
         run: |
@@ -28,10 +28,10 @@ jobs:
           echo "APP=$APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
-          zip -qry CloudValley-unsigned.ipa Payload
-          ls -la CloudValley-unsigned.ipa
+          zip -qry TianyaTown-unsigned.ipa Payload
+          ls -la TianyaTown-unsigned.ipa
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CloudValley-unsigned-ipa
-          path: CloudValley-unsigned.ipa
+          name: TianyaTown-unsigned-ipa
+          path: TianyaTown-unsigned.ipa
