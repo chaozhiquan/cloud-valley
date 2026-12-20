@@ -9,14 +9,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download tianyatown-20261218-v4 --repo ${{ github.repository }} --pattern "chunk-*" --dir dl
+          gh release download yunqigutown-20261221-v1 --repo ${{ github.repository }} --pattern "chunk-*" --dir dl
           ls -la dl
-          cat dl/chunk-* > TianyaTownXcode.zip
-          echo "dba729ed2a3c291a245a28a4829fa73d  TianyaTownXcode.zip" | md5sum -c -
+          cat dl/chunk-* > YunqiguTownXcode.zip
+          echo "dfe971b7abcd0705dc682591750e2066  YunqiguTownXcode.zip" | md5sum -c -
       - name: Unzip
         run: |
           mkdir -p work
-          unzip -q TianyaTownXcode.zip -d work
+          unzip -q YunqiguTownXcode.zip -d work
           ls work/iOS
       - name: Build with xcodebuild (unsigned)
         run: |
@@ -28,10 +28,10 @@ jobs:
           echo "APP=$APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
-          zip -qry TianyaTown-unsigned.ipa Payload
-          ls -la TianyaTown-unsigned.ipa
+          zip -qry YunqiguTown-unsigned.ipa Payload
+          ls -la YunqiguTown-unsigned.ipa
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TianyaTown-unsigned-ipa
-          path: TianyaTown-unsigned.ipa
+          name: YunqiguTown-unsigned-ipa
+          path: YunqiguTown-unsigned.ipa

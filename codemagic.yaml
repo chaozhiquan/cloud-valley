@@ -1,6 +1,6 @@
 workflows:
   ios-unsigned:
-    name: iOS Unsigned IPA (TianyaTown)
+    name: iOS Unsigned IPA (YunqiguTown)
     max_build_duration: 60
     instance_type: mac_mini_m2
     environment:
@@ -10,25 +10,25 @@ workflows:
         script: |
           set -e
           mkdir -p dl
-          for c in chunk-aa chunk-ab chunk-ac chunk-ad chunk-ae chunk-af chunk-ag chunk-ah; do
-            curl -fL -o dl/$c "https://github.com/chaozhiquan/cloud-valley/releases/download/tianyatown-20261218-v4/$c"
+          for c in chunk-aa chunk-ab chunk-ac chunk-ad chunk-ae; do
+            curl -fL -o dl/$c "https://github.com/chaozhiquan/cloud-valley/releases/download/yunqigutown-20261221-v1/$c"
           done
-          cat dl/chunk-aa dl/chunk-ab dl/chunk-ac dl/chunk-ad dl/chunk-ae dl/chunk-af dl/chunk-ag dl/chunk-ah > TianyaTownXcode.zip
-          [ "$(md5 -q TianyaTownXcode.zip)" = "dba729ed2a3c291a245a28a4829fa73d" ] || { echo "MD5 MISMATCH"; exit 1; }
-          unzip -q TianyaTownXcode.zip
+          cat dl/chunk-aa dl/chunk-ab dl/chunk-ac dl/chunk-ad dl/chunk-ae > YunqiguTownXcode.zip
+          [ "$(md5 -q YunqiguTownXcode.zip)" = "dfe971b7abcd0705dc682591750e2066" ] || { echo "MD5 MISMATCH"; exit 1; }
+          unzip -q YunqiguTownXcode.zip
           ls iOS
       - name: Build unsigned archive
         script: |
           set -e
           cd iOS
-          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release -archivePath "$CM_BUILD_DIR/build/TianyaTown.xcarchive" archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -destination "generic/platform=iOS"
+          xcodebuild -project Unity-iPhone.xcodeproj -scheme Unity-iPhone -configuration Release -archivePath "$CM_BUILD_DIR/build/YunqiguTown.xcarchive" archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -destination "generic/platform=iOS"
       - name: Package IPA
         script: |
           set -e
           mkdir -p "$CM_BUILD_DIR/build/Payload"
-          cp -R "$CM_BUILD_DIR/build/TianyaTown.xcarchive/Products/Applications/"*.app "$CM_BUILD_DIR/build/Payload/"
+          cp -R "$CM_BUILD_DIR/build/YunqiguTown.xcarchive/Products/Applications/"*.app "$CM_BUILD_DIR/build/Payload/"
           cd "$CM_BUILD_DIR/build"
-          zip -qry TianyaTown-unsigned.ipa Payload
-          ls -la TianyaTown-unsigned.ipa
+          zip -qry YunqiguTown-unsigned.ipa Payload
+          ls -la YunqiguTown-unsigned.ipa
     artifacts:
-      - build/TianyaTown-unsigned.ipa
+      - build/YunqiguTown-unsigned.ipa
